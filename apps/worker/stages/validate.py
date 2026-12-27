@@ -73,7 +73,9 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
             if not tx:
                 raise RuntimeError("tx not found: %s" % tx_hash)
             call = build_call(tx)
-            block = hex(max(0, int(block_number or int(tx.get("blockNumber") or "0x0"), 16) - 1))
+            if block_number is None:
+                block_number = int(tx.get("blockNumber") or "0x0", 16)
+            block = hex(max(0, int(block_number) - 1))
 
             b_call = trace_call(settings.solid_rpc_url, call, block, "callTracer",
                                 {"withLog": True})
