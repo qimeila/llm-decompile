@@ -1,0 +1,251 @@
+"""Supabase Postgres access layer (psycopg3)."""
+from __future__ import annotations
+
+import json
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, Optional, Tuple
+
+from psycopg import errors
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+ACTIVE_STATUSES = ("queued", "running")
+
+
+def _json(value: Any) -> Optional[str]:
+    return None if value is None else json.dumps(value, ensure_ascii=False)
+
+
+class Database:
+    def __init__(self, conninfo: str, max_size: int = 5):
+        self._pool = ConnectionPool(
+            conninfo,
+            min_size=1,
+            max_size=max_size,
+            kwargs={"row_factory": dict_row, "connect_timeout": 15},
+        )
+        if getattr(self._pool, "closed", False):
+            self._pool.open()
+
+    def close(self) -> None:
+        self._pool.close()
+
+    @contextmanager
+    def connection(self) -> Iterator[Any]:
+        with self._pool.connection() as conn:
+            yield conn
+
+    # ------------------------------------------------------------------ health
+    def health(self) -> bool:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("select 1 as ok")
+                row = cur.fetchone()
+                return bool(row and row.get("ok") == 1)
+
+    # ------------------------------------------------------------------- tasks
+    def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("select * from public.tasks where id = %s", (task_id,))
+                return cur.fetchone()
+
+    def find_active_task(self, chain_id: int, address: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    select * from public.tasks
+                    where chain_id = %s and address = %s and status in ('queued', 'running')
+                    order by created_at desc
+                    limit 1
+                    """,
+                    (chain_id, address),
+                )
+                return cur.fetchone()
+
+    def find_latest_done_task(self, chain_id: int, address: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    select * from public.tasks
+                    where chain_id = %s and address = %s and status = 'done'
+                    order by finished_at desc nulls last, created_at desc
+                    limit 1
+                    """,
+                    (chain_id, address),
+                )
+                return cur.fetchone()
+
+    def latest_task_for_contract(self, chain_id: int, address: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    select * from public.tasks
+                    where chain_id = %s and address = %s
+                    order by created_at desc
+                    limit 1
+                    """,
+                    (chain_id, address),
+                )
+                return cur.fetchone()
+
+    def create_task(self, chain_id: int, address: str) -> Tuple[Dict[str, Any], bool]:
+        """返回 (task, created)。并发插入撞唯一索引时返回已有活跃任务。"""
+        try:
+            with self.connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        insert into public.tasks (chain_id, address)
+                        values (%s, %s)
+                        returning *
+                        """,
+                        (chain_id, address),
+                    )
+                    return cur.fetchone(), True
+        except errors.UniqueViolation:
+            existing = self.find_active_task(chain_id, address)
+            if existing is not None:
+                return existing, False
+            raise
+
+    def claim_task(self, worker_id: str) -> Optional[Dict[str, Any]]:
+        """FOR UPDATE SKIP LOCKED 认领一个 queued 任务。"""
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    with next as (
+                        select id from public.tasks
+                        where status = 'queued'
+                        order by created_at
+                        for update skip locked
+                        limit 1
+                    )
+                    update public.tasks t
+                    set status = 'running',
+                        stage = 'fetch_bytecode',
+                        progress = 0,
+                        started_at = coalesce(t.started_at, now()),
+                        locked_at = now(),
+                        worker_id = %s,
+                        attempts = t.attempts + 1,
+                        updated_at = now()
+                    where t.id = (select id from next)
+                    returning t.*
+                    """,
+                    (worker_id,),
+                )
+                return cur.fetchone()
+
+    def update_stage(self, task_id: str, stage: str, progress: int) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "update public.tasks set stage = %s, progress = %s, updated_at = now() where id = %s",
+                    (stage, max(0, min(100, int(progress))), task_id),
+                )
+
+    def set_code_hash(self, task_id: str, code_hash: str) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "update public.tasks set code_hash = %s, updated_at = now() where id = %s",
+                    (code_hash, task_id),
+                )
+
+    def mark_done(self, task_id: str, stage: Optional[str] = None, progress: int = 100) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    update public.tasks
+                    set status = 'done', progress = %s, stage = coalesce(%s, stage),
+                        finished_at = now(), locked_at = null, error = null, updated_at = now()
+                    where id = %s
+                    """,
+                    (progress, stage, task_id),
+                )
+
+    def mark_failed(self, task_id: str, error: Dict[str, Any]) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    update public.tasks
+                    set status = 'failed', error = %s::jsonb, finished_at = now(),
+                        locked_at = null, updated_at = now()
+                    where id = %s
+                    """,
+                    (_json(error), task_id),
+                )
+
+    def requeue(self, task_id: str, error: Optional[Dict[str, Any]] = None) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    update public.tasks
+                    set status = 'queued', stage = null, progress = 0, error = %s::jsonb,
+                        locked_at = null, worker_id = null, updated_at = now()
+                    where id = %s
+                    """,
+                    (_json(error), task_id),
+                )
+
+    def reap_stuck(self, minutes: int = 35) -> int:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    update public.tasks
+                    set status = 'queued', stage = null, progress = 0, locked_at = null,
+                        worker_id = null, updated_at = now()
+                    where status = 'running' and locked_at < now() - make_interval(mins => %s)
+                    """,
+                    (minutes,),
+                )
+                return cur.rowcount or 0
+
+    # ------------------------------------------------------------------- events
+    def add_event(self, task_id: str, stage: Optional[str], level: str = "info",
+                  message: Optional[str] = None, data: Any = None) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    insert into public.task_events (task_id, stage, level, message, data)
+                    values (%s, %s, %s, %s, %s::jsonb)
+                    """,
+                    (task_id, stage, level, message, _json(data)),
+                )
+
+    # ------------------------------------------------------------------ results
+    def get_result(self, task_id: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("select * from public.results where task_id = %s", (task_id,))
+                return cur.fetchone()
+
+    # ---------------------------------------------------------------- bytecodes
+    def save_bytecode(self, code_hash: str, chain_id: int, address: str, bytecode: str,
+                      size: int, is_proxy: bool = False, impl_address: Optional[str] = None) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    insert into public.bytecodes (code_hash, chain_id, address, bytecode, size, is_proxy, impl_address)
+                    values (%s, %s, %s, %s, %s, %s, %s)
+                    on conflict (code_hash) do nothing
+                    """,
+                    (code_hash, chain_id, address, bytecode, size, is_proxy, impl_address),
+                )
+
+    def get_bytecode(self, code_hash: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("select * from public.bytecodes where code_hash = %s", (code_hash,))
+                return cur.fetchone()
