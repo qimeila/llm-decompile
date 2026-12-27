@@ -38,7 +38,7 @@ create unique index if not exists tasks_one_active_per_contract
 -- ---------------------------------------------------------------------------
 create table if not exists public.task_events (
   id         bigint generated always as identity primary key,
-  task_id    uuid not null references public.tasks(id) on delete cascade,
+  task_id    text not null references public.tasks(id) on delete cascade,
   stage      text,
   level      text not null default 'info',
   message    text,
@@ -65,7 +65,7 @@ create table if not exists public.bytecodes (
 -- results：任务终产物
 -- ---------------------------------------------------------------------------
 create table if not exists public.results (
-  task_id      uuid primary key references public.tasks(id) on delete cascade,
+  task_id      text primary key references public.tasks(id) on delete cascade,
   code_hash    text not null,
   contract_name text,
   source       text not null,
@@ -83,7 +83,7 @@ create index if not exists results_code_hash_idx on public.results (code_hash);
 -- ---------------------------------------------------------------------------
 create table if not exists public.function_results (
   id           uuid primary key default gen_random_uuid(),
-  task_id      uuid not null references public.tasks(id) on delete cascade,
+  task_id      text not null references public.tasks(id) on delete cascade,
   selector     text,
   signature    text,
   source       text,
@@ -102,7 +102,7 @@ create index if not exists function_results_task_idx on public.function_results 
 -- ---------------------------------------------------------------------------
 create table if not exists public.validation_runs (
   id           uuid primary key default gen_random_uuid(),
-  task_id      uuid not null references public.tasks(id) on delete cascade,
+  task_id      text not null references public.tasks(id) on delete cascade,
   tx_hash      text,
   block_number bigint,
   passed       boolean,
