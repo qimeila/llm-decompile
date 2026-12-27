@@ -80,13 +80,27 @@ def _repair_failed(db: Database, gateway: LlmGateway, task_id: str,
     for run in runs:
         if run.get("passed") or run.get("skipped"):
             continue
-        sel = (run.get("selector") or "").lower()
-        func = sel_to_func.get(sel)
-        if not func:
+        sels = [str(x).lower() for x in (run.get("selectors") or []) if x]
+        if run.get("selector"):
+            sels.append(str(run["selector"]).lower())
+        funcs = []
+        seenf = set()
+        for sel in sels:
+            f = sel_to_func.get(sel)
+            if f and f["func_key"] not in seenf:
+                seenf.add(f["func_key"])
+                funcs.append(f)
+        if not funcs:
             continue
-        callees = [e["callee"] for e in edges if e["caller"] == func["func_key"]
-                   and e["callee"] in by_key]
-        chain = [func["func_key"]] + list(dict.fromkeys(callees))[:2]
+        chain = []
+        for f in funcs[:4]:
+            if f["func_key"] not in chain:
+                chain.append(f["func_key"])
+            for e in edges:
+                if e["caller"] == f["func_key"] and e["callee"] in by_key \
+                        and e["callee"] not in chain:
+                    chain.append(e["callee"])
+        chain = chain[:5]
         for fk in chain:
             if fk in seen:
                 continue
@@ -148,6 +162,7 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
         raise RuntimeError("no decompiled source to validate")
 
     traces = db.get_traces(task_id)
+    trace_by_hash = {t["tx_hash"]: t for t in traces}
     targets = pick_traces(traces)
     if not targets:
         db.add_event(task_id, STAGE, "warn", "no traces to validate")
@@ -179,7 +194,9 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
     prepared: List[Dict[str, Any]] = []
     for tr in targets:
         tx_hash = tr["tx_hash"]
+        summary = (trace_by_hash.get(tx_hash) or {}).get("summary") or {}
         item: Dict[str, Any] = {"tx_hash": tx_hash, "selector": tr.get("selector"),
+                                "selectors": summary.get("selectors") or [],
                                 "block_number": tr.get("block_number")}
         try:
             tx = alchemy.call(task["chain_id"], "eth_getTransactionByHash", [tx_hash])
@@ -257,6 +274,7 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
                 diff["storage_equal"] = bool(cmp["storage_match"])
                 runs.append({
                     "tx_hash": item["tx_hash"], "selector": item.get("selector"),
+                    "selectors": item.get("selectors") or [],
                     "block_number": int(item.get("block_number") or 0),
                     "passed": bool(cmp["passed"]), "skipped": False,
                     "error_match": cmp["error_match"], "output_match": cmp["output_match"],
