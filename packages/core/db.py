@@ -431,3 +431,45 @@ class Database:
                      None if validation is None else json.dumps(validation, ensure_ascii=False),
                      json.dumps(artifacts or {}, ensure_ascii=False)),
                 )
+
+    # ------------------------------------------------------------ M3 validation
+    def clear_validation_runs(self, task_id: str) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("delete from public.validation_runs where task_id = %s", (task_id,))
+
+    def add_validation_run(self, task_id: str, tx_hash: str, block_number: Optional[int],
+                           passed: bool, diff: Any) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    insert into public.validation_runs (task_id, tx_hash, block_number, passed, diff)
+                    values (%s, %s, %s, %s, %s::jsonb)
+                    """,
+                    (task_id, tx_hash, block_number, bool(passed),
+                     json.dumps(diff, ensure_ascii=False)),
+                )
+
+    def get_validation_runs(self, task_id: str) -> List[Dict[str, Any]]:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "select * from public.validation_runs where task_id = %s order by id",
+                    (task_id,),
+                )
+                return cur.fetchall()
+
+    def update_result_validation(self, task_id: str, validation: Any,
+                                 confidence: Optional[float]) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    update public.results
+                    set validation = %s::jsonb, confidence = %s
+                    where task_id = %s
+                    """,
+                    (json.dumps(validation, ensure_ascii=False) if validation is not None else None,
+                     confidence, task_id),
+                )

@@ -15,6 +15,7 @@ from apps.worker.stages.gigahorse import run_gigahorse
 from apps.worker.stages.heimdall import run_heimdall
 from apps.worker.stages.llm import run_llm
 from apps.worker.stages.trace import run_trace
+from apps.worker.stages.validate import run_validate
 from packages.core.config import Settings, load_settings
 from packages.core.db import Database
 from packages.core.rpc import AlchemyClient
@@ -89,8 +90,11 @@ class Worker:
             run_llm(self.db, self.settings, task)
             run_aggregate(self.db, self.settings, task)
 
-            self.db.mark_done(task_id, stage="aggregate", progress=100)
-            self.db.add_event(task_id, "aggregate", "info", "M2 pipeline complete")
+            # ---- M3: 语义验证（debug_traceCall + stateOverride） ----
+            run_validate(self.db, self.settings, task)
+
+            self.db.mark_done(task_id, stage="validate", progress=100)
+            self.db.add_event(task_id, "validate", "info", "M3 pipeline complete")
             log.info("task %s: done", task_id)
         except NoCodeError as exc:
             log.warning("task %s: no code: %s", task_id, exc)

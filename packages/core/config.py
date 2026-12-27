@@ -64,6 +64,7 @@ class Settings:
     llm_api_key: str = ""
     llm_model: str = ""
     llm_efficiency: str = ""
+    solid_rpc_url: str = ""
 
     def alchemy_rpc_url(self, chain_id: int) -> str:
         network = ALCHEMY_NETWORKS.get(chain_id)
@@ -128,6 +129,8 @@ def load_settings(root: Optional[Path] = None) -> Settings:
     llm_key = os.environ.get("LLM_GATEWAY_API_KEY") or lg.get("apikey", "")
     llm_model = os.environ.get("LLM_MODEL") or lg.get("model", "")
     llm_eff = os.environ.get("LLM_EFFICIENCY") or lg.get("efficiency", "")
+    sr = _read_kv(root / "solidrpc.ini")
+    solid_rpc_url = os.environ.get("SOLID_RPC_URL") or sr.get("RPC_URL", "")
 
     return Settings(
         supabase_url=supabase_url,
@@ -142,4 +145,5 @@ def load_settings(root: Optional[Path] = None) -> Settings:
         llm_api_key=llm_key,
         llm_model=llm_model,
         llm_efficiency=llm_eff,
+        solid_rpc_url=solid_rpc_url,
     )
