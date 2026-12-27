@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+import shutil
+
+import pytest
+
+from apps.worker.stages.trace import pick_txs
+from packages.core.llm import extract_code
+from packages.core.prompts import build_function_prompt, function_label
+from packages.core.tenderly import summarize
+
+
+def test_tenderly_summarize():
+    raw = {
+        "block_number": 123,
+        "call_trace": {
+            "call_type": "CALL", "from": "0xaaa", "to": "0xcontract",
+            "input": "0xa9059cbb" + "00" * 16,
+            "calls": [
+                {"call_type": "SLOAD", "address": "0xcontract",
+                 "storage_address": "0xcontract",
+                 "storage_slot": ["0x01"], "storage_value_original": ["0x00"]},
+                {"call_type": "SSTORE", "address": "0xcontract",
+                 "storage_address": "0xcontract",
+                 "storage_slot": ["0x02"], "storage_value_original": ["0x00"],
+                 "storage_value_dirty": ["0x05"]},
+            ],
+        },
+    }
+    s = summarize(raw, "0xcontract")
+    assert s["selector"] == "0xa9059cbb"
+    assert len(s["storage"]) == 2
+    slots = {r["slot"]: r for r in s["storage"]}
+    assert slots["0x02"]["dirty"] == ["0x05"]
+
+
+def test_pick_txs_filters_and_covers_selectors():
+    txs = [
+        {"hash": "0x1", "to": "0xabc", "isError": "0", "txreceipt_status": "1",
+         "methodId": "0xaaaaaaaa", "input": "0xaaaaaaaa"},
+        {"hash": "0x2", "to": "0xabc", "isError": "1", "txreceipt_status": "0",
+         "methodId": "0xbbbbbbbb", "input": "0xbbbbbbbb"},
+        {"hash": "0x3", "to": "0xdef", "isError": "0", "txreceipt_status": "1",
+         "methodId": "0xcccccccc", "input": "0xcccccccc"},
+        {"hash": "0x4", "to": "0xabc", "isError": "0", "txreceipt_status": "1",
+         "methodId": "0xbbbbbbbb", "input": "0xbbbbbbbb"},
+    ]
+    picked = pick_txs(txs, "0xabc")
+    assert {t["hash"] for t in picked} == {"0x1", "0x4"}
+
+
+def test_extract_code():
+    assert extract_code("```solidity\nfunction f() public {}\n```") == "function f() public {}"
+    assert extract_code("function f() public {}") == "function f() public {}"
+
+
+def test_function_label():
+    assert function_label({"func_key": "0x57", "name": "set(uint256)"}) == "set(uint256)"
+    assert function_label({"func_key": "0x68c", "name": "0x68c"}) == "func_0x68c"
+
+
+def test_build_function_prompt():
+    func = {"func_key": "0x57", "name": "set(uint256)", "selector": "0x60fe47b1",
+            "is_public": True, "tac_text": "block 0x57\n  0x57: STOP"}
+    edges = [{"caller": "0x0", "callee": "0x57", "block": "0xfc"}]
+    by_key = {"0x57": func, "0x0": {"func_key": "0x0", "name": "__function_selector__"}}
+    traces = [{"tx_hash": "0x1", "block_number": 1, "selector": "0x60fe47b1",
+               "summary": {"storage": [{"slot": "0x0", "original": ["0x1"], "dirty": ["0x2"]}],
+                           "calls": []}}]
+    prompt = build_function_prompt(func, edges, by_key, traces)
+    assert "set(uint256)" in prompt
+    assert "0x60fe47b1" in prompt
+    assert "slot 0x0" in prompt
+    assert "block 0x57" in prompt
+
+
+@pytest.mark.skipif(shutil.which("solc") is None, reason="solc not installed")
+def test_solc_compile_source():
+    from packages.core.solc import compile_source
+
+    ok = compile_source("// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\ncontract A { function f() public {} }")
+    assert ok["ok"] is True
+    bad = compile_source("// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\ncontract A { function f() public { undefined_thing(); } }")
+    assert bad["ok"] is False
+    assert bad["errors"]

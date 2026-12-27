@@ -8,9 +8,13 @@ import time
 from pathlib import Path
 from typing import Any, Dict
 
+from apps.worker.stages.aggregate import run_aggregate
+from apps.worker.stages.assemble import run_assemble
 from apps.worker.stages.fetch_bytecode import NoCodeError, run_fetch_bytecode
 from apps.worker.stages.gigahorse import run_gigahorse
 from apps.worker.stages.heimdall import run_heimdall
+from apps.worker.stages.llm import run_llm
+from apps.worker.stages.trace import run_trace
 from packages.core.config import Settings, load_settings
 from packages.core.db import Database
 from packages.core.rpc import AlchemyClient
@@ -73,13 +77,20 @@ class Worker:
             bytecode_hex = _hex_body(bc["bytecode"]) if bc else ""
             workdir = task_workdir(task)
 
+            # ---- M2: Tenderly trace 关键具体值 ----
+            run_trace(self.db, self.settings, task)
+
             # ---- M1: static analysis ----
             run_heimdall(self.db, task, workdir, bytecode_hex)
             run_gigahorse(self.db, task, workdir, bytecode_hex)
 
-            # ---- M1: pipeline ends after gigahorse ----
-            self.db.mark_done(task_id, stage="gigahorse", progress=100)
-            self.db.add_event(task_id, "gigahorse", "info", "M1 pipeline complete")
+            # ---- M2: prompt -> LLM -> aggregate/compile ----
+            run_assemble(self.db, task)
+            run_llm(self.db, self.settings, task)
+            run_aggregate(self.db, self.settings, task)
+
+            self.db.mark_done(task_id, stage="aggregate", progress=100)
+            self.db.add_event(task_id, "aggregate", "info", "M2 pipeline complete")
             log.info("task %s: done", task_id)
         except NoCodeError as exc:
             log.warning("task %s: no code: %s", task_id, exc)

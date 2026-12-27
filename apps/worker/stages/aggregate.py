@@ -1,0 +1,145 @@
+"""Stage: aggregate — 拼完整合约 → solc 编译 → 局部修复 → results。"""
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, List, Tuple
+
+from packages.core.db import Database
+from packages.core.llm import LlmGateway, extract_code
+from packages.core.prompts import SYSTEM_PROMPT, function_label
+from packages.core.solc import compile_source
+
+log = logging.getLogger("llm-decompile.worker.aggregate")
+
+STAGE = "aggregate"
+CONTRACT_NAME = "Decompiled"
+MAX_REPAIR_ROUNDS = 2
+
+HEADER = """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+contract Decompiled {
+    function _sload(uint256 slot) internal view returns (uint256 value) {
+        assembly { value := sload(slot) }
+    }
+
+    function _sstore(uint256 slot, uint256 value) internal {
+        assembly { sstore(slot, value) }
+    }
+"""
+
+FOOTER = "\n}\n"
+
+
+def build_contract(functions: List[Dict[str, Any]],
+                   sources: Dict[str, str]) -> Tuple[str, Dict[str, Tuple[int, int]]]:
+    """拼完整合约源码；返回 (text, {func_key: (start_offset, end_offset)})。"""
+    parts: List[str] = [HEADER]
+    pos = len(HEADER)
+    spans: Dict[str, Tuple[int, int]] = {}
+    for func in functions:
+        key = func["func_key"]
+        code = (sources.get(key) or "").strip()
+        if not code:
+            continue
+        title = "\n    // ---- %s | %s ----\n" % (function_label(func), key)
+        body = code + "\n"
+        start = pos + len(title)
+        parts.append(title)
+        parts.append(body)
+        pos += len(title) + len(body)
+        spans[key] = (start, pos)
+    parts.append(FOOTER)
+    return "".join(parts), spans
+
+
+def affected_keys(errors: List[Dict[str, Any]],
+                  spans: Dict[str, Tuple[int, int]]) -> List[str]:
+    """把 solc 报错的 sourceLocation.start 映射到函数。"""
+    keys = set()
+    for err in errors:
+        start = err.get("start")
+        if start is None:
+            continue
+        for key, (a, b) in spans.items():
+            if a <= start <= b:
+                keys.add(key)
+                break
+    return sorted(keys)
+
+
+def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str, Any]:
+    task_id = str(task["id"])
+    db.update_stage(task_id, STAGE, 80)
+    db.add_event(task_id, STAGE, "info", "aggregating contract + solc compile")
+
+    functions = db.get_functions(task_id)
+    rows = db.get_function_results(task_id)
+    by_key = {r["func_key"]: r for r in rows}
+    sources = {k: (r.get("source") or "") for k, r in by_key.items()}
+
+    gateway = LlmGateway(settings)
+    text = ""
+    compile_res: Dict[str, Any] = {"ok": False, "errors": [{"message": "not compiled"}], "abi": None}
+    repair_rounds = 0
+
+    for attempt in range(MAX_REPAIR_ROUNDS + 1):
+        text, spans = build_contract(functions, sources)
+        compile_res = compile_source(text)
+        if compile_res.get("ok"):
+            break
+        if attempt >= MAX_REPAIR_ROUNDS:
+            break
+
+        errors = compile_res.get("errors") or []
+        bad = affected_keys(errors, spans)
+        if not bad:
+            db.add_event(task_id, STAGE, "warn",
+                         "compile errors not mapped to any function: %s" % [e.get("message") for e in errors][:3])
+            break
+
+        err_text = "\n".join((e.get("formatted") or e.get("message") or "") for e in errors)[:2000]
+        for key in bad:
+            row = by_key.get(key)
+            if not row:
+                continue
+            messages = [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": row.get("prompt") or ""},
+                {"role": "assistant", "content": sources.get(key, "")},
+                {"role": "user", "content":
+                    "上面的函数在 solc 编译时报错：\n%s\n\n请只修改这个函数并重新输出它（只输出 ```solidity ... ``` 代码块）。" % err_text},
+            ]
+            try:
+                resp = gateway.chat(messages)
+                content = ((resp.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                new_code = extract_code(content)
+                if new_code:
+                    sources[key] = new_code
+                    repairs = int(row.get("repairs") or 0) + 1
+                    row["repairs"] = repairs
+                    db.save_function_source(task_id, key, new_code, repairs=repairs)
+            except Exception as exc:  # noqa: BLE001
+                db.add_event(task_id, STAGE, "error", "repair failed %s: %s" % (key, exc))
+
+        repair_rounds += 1
+        db.update_stage(task_id, STAGE, 80 + min(9, repair_rounds * 3))
+
+    compiled = bool(compile_res.get("ok"))
+    errors = compile_res.get("errors") or []
+    db.save_result(
+        task_id, code_hash=task.get("code_hash") or "", contract_name=CONTRACT_NAME,
+        source=text, abi=compile_res.get("abi"), confidence=None, compiled=compiled,
+        validation=None,
+        artifacts={
+            "repair_rounds": repair_rounds,
+            "functions": sum(1 for v in sources.values() if v),
+            "compile_errors": [e.get("message") for e in errors][:5],
+        },
+    )
+    db.add_event(task_id, STAGE, "info",
+                 "aggregate: compiled=%s functions=%d repairs=%d" % (
+                     compiled, sum(1 for v in sources.values() if v), repair_rounds),
+                 {"compiled": compiled, "repair_rounds": repair_rounds})
+    log.info("task %s: aggregate compiled=%s rounds=%d", task_id, compiled, repair_rounds)
+    return {"compiled": compiled, "repair_rounds": repair_rounds}

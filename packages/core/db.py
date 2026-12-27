@@ -320,3 +320,114 @@ class Database:
             with conn.cursor() as cur:
                 cur.execute("select * from public.call_edges where task_id = %s", (task_id,))
                 return cur.fetchall()
+
+    # --------------------------------------------------------------- M2 traces
+    def replace_traces(self, task_id: str, rows: List[Dict[str, Any]]) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("delete from public.traces where task_id = %s", (task_id,))
+                for row in rows:
+                    cur.execute(
+                        """
+                        insert into public.traces (task_id, tx_hash, block_number, selector, summary)
+                        values (%s, %s, %s, %s, %s::jsonb)
+                        on conflict (task_id, tx_hash) do update
+                        set block_number = excluded.block_number,
+                            selector = excluded.selector,
+                            summary = excluded.summary
+                        """,
+                        (task_id, row["tx_hash"], row.get("block_number"), row.get("selector"),
+                         json.dumps(row.get("summary") or {}, ensure_ascii=False)),
+                    )
+
+    def get_traces(self, task_id: str) -> List[Dict[str, Any]]:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "select * from public.traces where task_id = %s order by block_number desc",
+                    (task_id,),
+                )
+                return cur.fetchall()
+
+    # -------------------------------------------------- M2 function_results
+    def clear_function_results(self, task_id: str) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("delete from public.function_results where task_id = %s", (task_id,))
+
+    def save_function_prompt(self, task_id: str, func_key: str, selector: Optional[str],
+                             signature: Optional[str], prompt: str) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    insert into public.function_results (task_id, func_key, selector, signature, prompt)
+                    values (%s, %s, %s, %s, %s)
+                    on conflict (task_id, func_key) do update
+                    set selector = excluded.selector,
+                        signature = excluded.signature,
+                        prompt = excluded.prompt
+                    """,
+                    (task_id, func_key, selector, signature, prompt),
+                )
+
+    def save_function_source(self, task_id: str, func_key: str, source: Optional[str],
+                             compiled: Optional[bool] = None, repairs: Optional[int] = None,
+                             model: Optional[str] = None, prompt_tokens: Optional[int] = None,
+                             completion_tokens: Optional[int] = None,
+                             error: Optional[str] = None) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    update public.function_results
+                    set source = coalesce(%s, source),
+                        compiled = coalesce(%s, compiled),
+                        repairs = coalesce(%s, repairs),
+                        model = coalesce(%s, model),
+                        prompt_tokens = coalesce(%s, prompt_tokens),
+                        completion_tokens = coalesce(%s, completion_tokens),
+                        error = %s
+                    where task_id = %s and func_key = %s
+                    """,
+                    (source, compiled, repairs, model, prompt_tokens, completion_tokens,
+                     error, task_id, func_key),
+                )
+
+    def get_function_results(self, task_id: str) -> List[Dict[str, Any]]:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "select * from public.function_results where task_id = %s order by func_key",
+                    (task_id,),
+                )
+                return cur.fetchall()
+
+    # --------------------------------------------------------------- M2 results
+    def save_result(self, task_id: str, code_hash: str, contract_name: Optional[str],
+                    source: str, abi: Any = None, confidence: Optional[float] = None,
+                    compiled: bool = False, validation: Any = None, artifacts: Any = None) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    insert into public.results
+                        (task_id, code_hash, contract_name, source, abi, confidence, compiled,
+                         validation, artifacts)
+                    values (%s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s::jsonb)
+                    on conflict (task_id) do update
+                    set code_hash = excluded.code_hash,
+                        contract_name = excluded.contract_name,
+                        source = excluded.source,
+                        abi = excluded.abi,
+                        confidence = excluded.confidence,
+                        compiled = excluded.compiled,
+                        validation = excluded.validation,
+                        artifacts = excluded.artifacts
+                    """,
+                    (task_id, code_hash, contract_name, source,
+                     None if abi is None else json.dumps(abi, ensure_ascii=False),
+                     confidence, bool(compiled),
+                     None if validation is None else json.dumps(validation, ensure_ascii=False),
+                     json.dumps(artifacts or {}, ensure_ascii=False)),
+                )

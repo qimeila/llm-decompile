@@ -58,6 +58,12 @@ class Settings:
     worker_id: str
     poll_interval: float = 2.0
     api_key: str = ""
+    # M2: tx 发现 + trace + LLM gateway
+    etherscan_api_key: str = ""
+    llm_url: str = ""
+    llm_api_key: str = ""
+    llm_model: str = ""
+    llm_efficiency: str = ""
 
     def alchemy_rpc_url(self, chain_id: int) -> str:
         network = ALCHEMY_NETWORKS.get(chain_id)
@@ -104,6 +110,9 @@ def load_settings(root: Optional[Path] = None) -> Settings:
     sb = _read_kv(root / "supabase.ini")
     al = _read_kv(root / "alchemy.ini")
 
+    es = _read_kv(root / "etherscan.ini")
+    lg = _read_kv(root / "llmgateway.ini")
+
     supabase_url = os.environ.get("SUPABASE_URL") or sb.get("APIURL", "")
     secret_key = os.environ.get("SUPABASE_SECRET_KEY") or sb.get("SECRET_KEY", "")
     connection_string = os.environ.get("DATABASE_URL") or sb.get("Connection_string", "")
@@ -114,6 +123,12 @@ def load_settings(root: Optional[Path] = None) -> Settings:
     poll_interval = float(os.environ.get("WORKER_POLL_INTERVAL", "2"))
     api_key = os.environ.get("API_KEY", "")
 
+    etherscan_key = os.environ.get("ETHERSCAN_API_KEY") or es.get("etherscan_api_key", "")
+    llm_url = os.environ.get("LLM_GATEWAY_URL") or lg.get("APIURL", "")
+    llm_key = os.environ.get("LLM_GATEWAY_API_KEY") or lg.get("apikey", "")
+    llm_model = os.environ.get("LLM_MODEL") or lg.get("model", "")
+    llm_eff = os.environ.get("LLM_EFFICIENCY") or lg.get("efficiency", "")
+
     return Settings(
         supabase_url=supabase_url,
         supabase_secret_key=secret_key,
@@ -122,4 +137,9 @@ def load_settings(root: Optional[Path] = None) -> Settings:
         worker_id=worker_id,
         poll_interval=poll_interval,
         api_key=api_key,
+        etherscan_api_key=etherscan_key,
+        llm_url=llm_url,
+        llm_api_key=llm_key,
+        llm_model=llm_model,
+        llm_efficiency=llm_eff,
     )
