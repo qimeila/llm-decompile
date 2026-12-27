@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Dict, List, Tuple
 
 from packages.core.db import Database
@@ -13,7 +14,7 @@ log = logging.getLogger("llm-decompile.worker.aggregate")
 
 STAGE = "aggregate"
 CONTRACT_NAME = "Decompiled"
-MAX_REPAIR_ROUNDS = 2
+MAX_REPAIR_ROUNDS = 3
 
 HEADER = """// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
@@ -29,6 +30,24 @@ contract Decompiled {
 """
 
 FOOTER = "\n}\n"
+
+
+_SIG_RE = re.compile(r"function\s+([A-Za-z_]\w*)\s*\(([^)]*)\)")
+
+
+def collect_signatures(sources: Dict[str, str]) -> List[str]:
+    """从已生成的函数代码里提取 `name(params)`，供修复时对齐签名。"""
+    out: List[str] = []
+    seen = set()
+    for code in sources.values():
+        m = _SIG_RE.search(code or "")
+        if not m:
+            continue
+        sig = "%s(%s)" % (m.group(1), " ".join(m.group(2).split()))
+        if sig not in seen:
+            seen.add(sig)
+            out.append(sig)
+    return out
 
 
 def build_contract(functions: List[Dict[str, Any]],
@@ -99,6 +118,7 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
             break
 
         err_text = "\n".join((e.get("formatted") or e.get("message") or "") for e in errors)[:2000]
+        sigs_text = "\n".join("- " + sig for sig in collect_signatures(sources))
         for key in bad:
             row = by_key.get(key)
             if not row:
@@ -108,7 +128,10 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
                 {"role": "user", "content": row.get("prompt") or ""},
                 {"role": "assistant", "content": sources.get(key, "")},
                 {"role": "user", "content":
-                    "上面的函数在 solc 编译时报错：\n%s\n\n请只修改这个函数并重新输出它（只输出 ```solidity ... ``` 代码块）。" % err_text},
+                    "上面的函数在 solc 编译时报错：\n%s\n\n"
+                    "当前合约里已生成的函数签名（调用时参数顺序与类型必须一致）：\n%s\n\n"
+                    "请只修改这个函数并重新输出它（只输出 ```solidity ... ``` 代码块）。"
+                    % (err_text, sigs_text)},
             ]
             try:
                 resp = gateway.chat(messages)

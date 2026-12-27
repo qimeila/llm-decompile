@@ -83,3 +83,14 @@ def test_solc_compile_source():
     bad = compile_source("// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\ncontract A { function f() public { undefined_thing(); } }")
     assert bad["ok"] is False
     assert bad["errors"]
+
+
+def test_collect_signatures():
+    from apps.worker.stages.aggregate import collect_signatures
+
+    sigs = collect_signatures({
+        "a": "function foo(uint256 a, address b) public {}",
+        "b": "function bar() internal {}",
+    })
+    assert "foo(uint256 a, address b)" in sigs
+    assert "bar()" in sigs
