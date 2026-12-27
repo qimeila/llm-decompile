@@ -52,7 +52,7 @@ def summarize(raw: Dict[str, Any], contract_address: str) -> Dict[str, Any]:
     storage: Dict[str, Dict[str, Any]] = {}
     calls: List[Dict[str, Any]] = []
     seen_calls = set()
-    entry_selector: Optional[str] = None
+    all_selectors: List[str] = []
 
     def walk(node: Dict[str, Any], depth: int) -> None:
         if depth > 12 or not isinstance(node, dict):
@@ -64,6 +64,8 @@ def summarize(raw: Dict[str, Any], contract_address: str) -> Dict[str, Any]:
 
         if ctype in CALL_TYPES and (to == contract or frm == contract):
             sel = _selector(node.get("input"))
+            if to == contract and sel and sel not in all_selectors:
+                all_selectors.append(sel)
             key = (ctype, frm, to, sel)
             if key not in seen_calls:
                 seen_calls.add(key)
@@ -91,11 +93,10 @@ def summarize(raw: Dict[str, Any], contract_address: str) -> Dict[str, Any]:
 
     walk(ct, 0)
 
-    if (ct.get("to") or "").lower() == contract:
-        entry_selector = _selector(ct.get("input"))
-
     return {
-        "selector": entry_selector,
+        # selector：本次交易中第一次打到本合约的调用（直接调用=tx.input，内部调用=内层 call）
+        "selector": all_selectors[0] if all_selectors else None,
+        "selectors": all_selectors,
         "block_number": raw.get("block_number"),
         "from": (ct.get("from") or "").lower() or None,
         "to": (ct.get("to") or "").lower() or None,

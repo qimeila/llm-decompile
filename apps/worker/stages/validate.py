@@ -21,7 +21,7 @@ from packages.core.solc import compile_source
 log = logging.getLogger("llm-decompile.worker.validate")
 
 STAGE = "validate"
-MAX_VALIDATE_TXS = 8
+MAX_VALIDATE_TXS = 20
 MAX_VALIDATE_ROUNDS = 3
 
 

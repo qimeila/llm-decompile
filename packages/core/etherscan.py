@@ -1,4 +1,4 @@
-"""Etherscan v2 API: 合约历史交易列表。"""
+"""Etherscan v2 API: 合约相关交易（直接 + 内部调用）。"""
 from __future__ import annotations
 
 import time
@@ -13,14 +13,14 @@ class EtherscanError(RuntimeError):
     pass
 
 
-def fetch_txlist(api_key: str, chain_id: int, address: str, offset: int = 100) -> List[Dict[str, Any]]:
-    """按时间倒序返回与该合约相关的交易（to/from 命中）。"""
+def _fetch(api_key: str, chain_id: int, action: str, address: str,
+           offset: int = 100) -> List[Dict[str, Any]]:
     if not api_key:
         raise EtherscanError("ETHERSCAN_API_KEY not configured")
     params = {
         "chainid": chain_id,
         "module": "account",
-        "action": "txlist",
+        "action": action,
         "address": address,
         "startblock": 0,
         "endblock": 99999999,
@@ -29,8 +29,8 @@ def fetch_txlist(api_key: str, chain_id: int, address: str, offset: int = 100) -
         "sort": "desc",
         "apikey": api_key,
     }
-    last = None
-    body = None
+    last: Any = None
+    body: Dict[str, Any] = {}
     for attempt in range(1, 4):
         try:
             resp = httpx.get(ETHERSCAN_V2, params=params, timeout=25)
@@ -41,16 +41,26 @@ def fetch_txlist(api_key: str, chain_id: int, address: str, offset: int = 100) -
             last = exc
             if attempt < 3:
                 time.sleep(1.0 * attempt)
-    if body is None:
-        raise EtherscanError("etherscan request failed: %s" % last)
+    if not body:
+        raise EtherscanError("etherscan %s request failed: %s" % (action, last))
 
     if str(body.get("status")) == "1":
         return body.get("result") or []
-
     result = body.get("result")
     if isinstance(result, list):
         return result
     text = "%s %s" % (body.get("message", ""), result)
-    if "No transactions found" in text:
+    if "No transactions found" in text or "No records found" in text:
         return []
-    raise EtherscanError("etherscan: %s" % text[:300])
+    raise EtherscanError("etherscan %s: %s" % (action, text[:300]))
+
+
+def fetch_txlist(api_key: str, chain_id: int, address: str, offset: int = 100) -> List[Dict[str, Any]]:
+    """直接交易（txlist）。"""
+    return _fetch(api_key, chain_id, "txlist", address, offset)
+
+
+def fetch_internal_txlist(api_key: str, chain_id: int, address: str,
+                          offset: int = 100) -> List[Dict[str, Any]]:
+    """内部调用交易（txlistinternal）：hash 是父交易 hash。"""
+    return _fetch(api_key, chain_id, "txlistinternal", address, offset)

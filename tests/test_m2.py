@@ -4,7 +4,7 @@ import shutil
 
 import pytest
 
-from apps.worker.stages.trace import pick_txs
+from apps.worker.stages.trace import direct_candidates, internal_candidates
 from packages.core.llm import extract_code
 from packages.core.prompts import build_function_prompt, function_label
 from packages.core.tenderly import summarize
@@ -34,7 +34,7 @@ def test_tenderly_summarize():
     assert slots["0x02"]["dirty"] == ["0x05"]
 
 
-def test_pick_txs_filters_and_covers_selectors():
+def test_direct_candidates_filter_and_group():
     txs = [
         {"hash": "0x1", "to": "0xabc", "isError": "0", "txreceipt_status": "1",
          "methodId": "0xaaaaaaaa", "input": "0xaaaaaaaa"},
@@ -45,8 +45,20 @@ def test_pick_txs_filters_and_covers_selectors():
         {"hash": "0x4", "to": "0xabc", "isError": "0", "txreceipt_status": "1",
          "methodId": "0xbbbbbbbb", "input": "0xbbbbbbbb"},
     ]
-    picked = pick_txs(txs, "0xabc")
-    assert {t["hash"] for t in picked} == {"0x1", "0x4"}
+    by = direct_candidates(txs, "0xabc")
+    assert {t["hash"] for t in by["0xaaaaaaaa"]} == {"0x1"}
+    assert {t["hash"] for t in by["0xbbbbbbbb"]} == {"0x4"}
+
+
+def test_internal_candidates_dedup():
+    txs = [
+        {"hash": "0xh1", "to": "0xABC", "isError": "0"},
+        {"hash": "0xh1", "to": "0xabc", "isError": "0"},
+        {"hash": "0xh2", "to": "0xabc", "isError": "1"},
+        {"hash": "0xh3", "to": "0xother", "isError": "0"},
+    ]
+    got = internal_candidates(txs, "0xabc")
+    assert [t["hash"] for t in got] == ["0xh1"]
 
 
 def test_extract_code():

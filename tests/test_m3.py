@@ -84,3 +84,21 @@ def test_repair_message_contains_diff():
     assert "transfer" in msg
     assert "related" in msg.lower() or "相关函数" in msg
     assert "func_0x68c" in msg
+
+
+def test_tenderly_summarize_internal_call_selector():
+    from packages.core.tenderly import summarize
+
+    raw = {
+        "block_number": 1,
+        "call_trace": {
+            "call_type": "CALL", "from": "0xrouter", "to": "0xrouter",
+            "input": "0x12345678", "calls": [
+                {"call_type": "CALL", "address": "0xrouter", "from": "0xrouter",
+                 "to": "0xcontract", "input": "0x095ea7b3" + "00" * 16},
+            ],
+        },
+    }
+    s = summarize(raw, "0xcontract")
+    assert s["selector"] == "0x095ea7b3"
+    assert s["selectors"] == ["0x095ea7b3"]
