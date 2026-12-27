@@ -132,3 +132,19 @@ v2rayA 2.5.18 不支持 `httpupgrade` 传输，改用 sing-box：
 - 修复：solc 报错按 sourceLocation 映射到函数；修复 prompt 附上「同合约已生成函数签名」以对齐调用参数
 - 实测 WETH：13 函数生成 → 编译失败（内部函数签名不一致）→ 2 轮修复 → **compiled=True**
   - final source 存 `results.source`，API `GET /api/v1/contracts/1/0xC02a...` 返回 done + source
+
+## M3 部署（2026-12-27）
+
+- 新 ini：`solidrpc.ini`（RPC_URL）——支持 `debug_traceCall` + `stateOverrides` + `prestateTracer` 的归档 RPC
+  - 已加入 .gitignore，仅 scp 到服务器 `/opt/llm-decompile/`
+- 新 stage `validate`（progress 90→100）：
+  1. 取 `results.source` → solc 编译得 `deployedBytecode`
+  2. 从 `traces` 挑最多 3 笔不同 selector 的历史交易 → Alchemy `eth_getTransactionByHash` 还原 call 对象
+  3. `debug_traceCall(tx, block-1)`：baseline（原字节码） vs candidate（`stateOverrides: {合约: {code: 反编译 runtime}}`）
+  4. 用 `callTracer(withLog)` 对比 error/revert、返回值、logs；`prestateTracer(diffMode)` 对比 storage diff
+  5. 写 `validation_runs`，汇总 `results.validation` + `confidence = passed/total`
+- `passed` = error_match && output_match && storage_match（logs_match 记录但不作为通过条件，因为 MVP 未还原事件）
+- 实测：
+  - WETH：2/3 通过，confidence 0.667 —— 失败那笔 output 1 vs 0，正是 `func_0x68c` 返回值 bug
+  - USDC：3/3 通过，confidence 1.0
+- 修复：EIP-1559 交易不能同时传 `gasPrice` 与 `maxFeePerGas`（build_call 已处理）；block number int 转换
