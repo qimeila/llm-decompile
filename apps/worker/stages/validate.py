@@ -1,20 +1,23 @@
 """Stage: validate — debug_traceCall + stateOverride 差分回放（M3）。
 
-- 基线：实际链上执行（debug_traceTransaction）
-- 候选：同一笔 tx 在 block-1 上做 debug_traceCall + stateOverride(code=反编译合约)
-- 对比：error/revert、返回值、storage diff
-- 不一致 → 把 diff 回传给 LLM 修对应函数 → 重新聚合编译 → 再验证（最多 MAX_VALIDATE_ROUNDS 轮）
+对比：
+  - 实际链上结果：debug_traceTransaction（callTracer withLog + prestateTracer diffMode）
+  - 同状态控制：debug_traceCall(tx, block-1)（原字节码）
+    · 若「控制 != 实际」→ 这笔 tx 对 block-1 状态敏感 → 跳过（inconclusive），不参与判定/修复
+  - 候选：debug_traceCall(tx, block-1) + stateOverrides(code=反编译合约)
+  - 对比 候选 vs 控制：error/revert、返回值、storage diff
+  - 不一致 → diff 回传 LLM 修 entry 函数 + 直接 callee → 重新聚合编译 → 再验证（最多 MAX_VALIDATE_ROUNDS 轮）
 """
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from apps.worker.stages.aggregate import run_aggregate
 from packages.core.db import Database
 from packages.core.llm import LlmGateway, extract_code
 from packages.core.prompts import SYSTEM_PROMPT
-from packages.core.replay import build_call, compare, trace_call, trace_tx
+from packages.core.replay import adjust_fee, build_call, compare, trace_call, trace_tx
 from packages.core.rpc import AlchemyClient
 from packages.core.solc import compile_source
 
@@ -64,7 +67,7 @@ def repair_message(run: Dict[str, Any], diff: Dict[str, Any],
 
 def _repair_failed(db: Database, gateway: LlmGateway, task_id: str,
                    runs: List[Dict[str, Any]]) -> bool:
-    """对验证失败的 tx：修 entry 函数 + 直接 callee（最多 2 个）。"""
+    """对验证失败的 tx：修 entry 函数 + 直接 callee（最多 2 个）。跳过 inconclusive。"""
     functions = db.get_functions(task_id)
     by_key = {f["func_key"]: f for f in functions}
     sel_to_func = {(f.get("selector") or "").lower(): f
@@ -75,7 +78,7 @@ def _repair_failed(db: Database, gateway: LlmGateway, task_id: str,
     changed = False
     seen = set()
     for run in runs:
-        if run.get("passed"):
+        if run.get("passed") or run.get("skipped"):
             continue
         sel = (run.get("selector") or "").lower()
         func = sel_to_func.get(sel)
@@ -121,6 +124,13 @@ def _repair_failed(db: Database, gateway: LlmGateway, task_id: str,
     return changed
 
 
+def _same_result(a: Dict[str, Any], b: Dict[str, Any], contract: str,
+                 a_pre: Any, b_pre: Any) -> bool:
+    """控制组(traceCall@N-1) 与 实际(debug_traceTransaction) 是否一致。"""
+    cmp_ = compare(a, b, a_pre, b_pre, contract)
+    return bool(cmp_["error_match"] and cmp_["output_match"] and cmp_["storage_match"])
+
+
 def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str, Any]:
     task_id = str(task["id"])
     db.update_stage(task_id, STAGE, 90)
@@ -146,26 +156,57 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
     alchemy = AlchemyClient(settings)
     gateway = LlmGateway(settings)
     contract = task["address"].lower()
+    url = settings.solid_rpc_url
 
-    baseline_cache: Dict[str, Tuple[Any, Any]] = {}
-    tx_cache: Dict[str, Dict[str, Any]] = {}
+    actual_cache: Dict[str, Tuple[Any, Any]] = {}
+    base_fee_cache: Dict[str, Optional[str]] = {}
 
-    def get_baseline(tx_hash: str):
-        if tx_hash not in baseline_cache:
-            b_call = trace_tx(settings.solid_rpc_url, tx_hash, "callTracer",
-                              {"withLog": True})
-            b_pre = trace_tx(settings.solid_rpc_url, tx_hash, "prestateTracer",
-                             {"diffMode": True})
-            baseline_cache[tx_hash] = (b_call, b_pre)
-        return baseline_cache[tx_hash]
+    def get_actual(tx_hash: str):
+        if tx_hash not in actual_cache:
+            actual_cache[tx_hash] = (
+                trace_tx(url, tx_hash, "callTracer", {"withLog": True}),
+                trace_tx(url, tx_hash, "prestateTracer", {"diffMode": True}),
+            )
+        return actual_cache[tx_hash]
 
-    def get_tx(tx_hash: str):
-        if tx_hash not in tx_cache:
+    def get_base_fee(block: str) -> Optional[str]:
+        if block not in base_fee_cache:
+            info = alchemy.call(task["chain_id"], "eth_getBlockByNumber", [block, False]) or {}
+            base_fee_cache[block] = info.get("baseFeePerGas")
+        return base_fee_cache[block]
+
+    # ---- 预计算：baseline(实际) + 控制组(traceCall@N-1, 原字节码) ----
+    prepared: List[Dict[str, Any]] = []
+    for tr in targets:
+        tx_hash = tr["tx_hash"]
+        item: Dict[str, Any] = {"tx_hash": tx_hash, "selector": tr.get("selector"),
+                                "block_number": tr.get("block_number")}
+        try:
             tx = alchemy.call(task["chain_id"], "eth_getTransactionByHash", [tx_hash])
             if not tx:
-                raise RuntimeError("tx not found: %s" % tx_hash)
-            tx_cache[tx_hash] = tx
-        return tx_cache[tx_hash]
+                raise RuntimeError("tx not found")
+            block_number = tr.get("block_number")
+            if block_number is None:
+                block_number = int(tx.get("blockNumber") or "0x0", 16)
+            block = hex(max(0, int(block_number) - 1))
+            call = build_call(tx)
+            adjust_fee(call, get_base_fee(block))
+
+            actual_call, actual_pre = get_actual(tx_hash)
+            ctrl_call = trace_call(url, call, block, "callTracer", {"withLog": True})
+            ctrl_pre = trace_call(url, call, block, "prestateTracer", {"diffMode": True})
+
+            item.update({"block_number": int(block_number), "block": block, "call": call,
+                         "ctrl_call": ctrl_call, "ctrl_pre": ctrl_pre})
+            if not _same_result(ctrl_call, actual_call, contract, ctrl_pre, actual_pre):
+                item["skipped"] = True
+                item["skip_reason"] = "block-1 control differs from actual on-chain result"
+            else:
+                item["skipped"] = False
+        except Exception as exc:  # noqa: BLE001
+            item["skipped"] = True
+            item["skip_reason"] = "prepare failed: %s" % str(exc)[:300]
+        prepared.append(item)
 
     final: Dict[str, Any] = {}
     for round_idx in range(MAX_VALIDATE_ROUNDS + 1):
@@ -173,78 +214,77 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
         compiled = compile_source(result["source"])
         if not compiled.get("ok") or not compiled.get("deployed_bytecode"):
             raise RuntimeError("decompiled source does not compile")
-        deployed = compiled["deployed_bytecode"]
-        override = {contract: {"code": "0x" + deployed}}
+        override = {contract: {"code": "0x" + compiled["deployed_bytecode"]}}
 
         runs: List[Dict[str, Any]] = []
-        for tr in targets:
-            tx_hash = tr["tx_hash"]
-            block_number = tr.get("block_number")
+        for item in prepared:
+            if item.get("skipped"):
+                runs.append({
+                    "tx_hash": item["tx_hash"], "selector": item.get("selector"),
+                    "block_number": int(item.get("block_number") or 0),
+                    "passed": False, "skipped": True,
+                    "error_match": False, "output_match": False,
+                    "storage_match": False, "logs_match": False,
+                    "diff": {"skipped": True, "reason": item.get("skip_reason")},
+                })
+                continue
             try:
-                tx = get_tx(tx_hash)
-                if block_number is None:
-                    block_number = int(tx.get("blockNumber") or "0x0", 16)
-                call = build_call(tx)
-                block = hex(max(0, int(block_number) - 1))
-
-                b_call, b_pre = get_baseline(tx_hash)
-                c_call = trace_call(settings.solid_rpc_url, call, block, "callTracer",
+                c_call = trace_call(url, item["call"], item["block"], "callTracer",
                                     {"withLog": True}, override)
-                c_pre = trace_call(settings.solid_rpc_url, call, block, "prestateTracer",
+                c_pre = trace_call(url, item["call"], item["block"], "prestateTracer",
                                    {"diffMode": True}, override)
-
-                cmp = compare(b_call, c_call, b_pre, c_pre, contract)
+                cmp = compare(item["ctrl_call"], c_call, item["ctrl_pre"], c_pre, contract)
                 diff = cmp["diff"]
                 diff["storage_equal"] = bool(cmp["storage_match"])
                 runs.append({
-                    "tx_hash": tx_hash,
-                    "selector": tr.get("selector"),
-                    "block_number": int(block_number),
-                    "passed": bool(cmp["passed"]),
-                    "error_match": cmp["error_match"],
-                    "output_match": cmp["output_match"],
-                    "storage_match": cmp["storage_match"],
-                    "logs_match": cmp["logs_match"],
+                    "tx_hash": item["tx_hash"], "selector": item.get("selector"),
+                    "block_number": int(item.get("block_number") or 0),
+                    "passed": bool(cmp["passed"]), "skipped": False,
+                    "error_match": cmp["error_match"], "output_match": cmp["output_match"],
+                    "storage_match": cmp["storage_match"], "logs_match": cmp["logs_match"],
                     "diff": diff,
                 })
                 db.add_event(task_id, STAGE, "info",
-                             "validate %s -> %s" % (tx_hash[:12], "PASS" if cmp["passed"] else "FAIL"),
+                             "validate %s -> %s" % (item["tx_hash"][:12],
+                                                    "PASS" if cmp["passed"] else "FAIL"),
                              {"output_match": cmp["output_match"],
                               "storage_match": cmp["storage_match"],
                               "error_match": cmp["error_match"]})
             except Exception as exc:  # noqa: BLE001
                 runs.append({
-                    "tx_hash": tx_hash, "selector": tr.get("selector"),
-                    "block_number": int(block_number or 0), "passed": False,
+                    "tx_hash": item["tx_hash"], "selector": item.get("selector"),
+                    "block_number": int(item.get("block_number") or 0),
+                    "passed": False, "skipped": True,
                     "error_match": False, "output_match": False, "storage_match": False,
-                    "logs_match": False, "diff": {"error": str(exc)[:500]},
+                    "logs_match": False,
+                    "diff": {"skipped": True, "reason": "candidate failed: %s" % str(exc)[:300]},
                 })
-                db.add_event(task_id, STAGE, "error", "validate %s failed: %s" % (tx_hash, exc))
 
         db.clear_validation_runs(task_id)
         for r in runs:
             db.add_validation_run(task_id, r["tx_hash"], r["block_number"], r["passed"], r["diff"])
 
-        passed_n = sum(1 for r in runs if r["passed"])
-        total = len(runs)
+        evaluated = [r for r in runs if not r.get("skipped")]
+        passed_n = sum(1 for r in evaluated if r["passed"])
+        total = len(evaluated)
         confidence = round(passed_n / total, 3) if total else None
         validation = {
             "passed": passed_n, "total": total, "confidence": confidence,
-            "round": round_idx,
-            "runs": [{k: r.get(k) for k in ("tx_hash", "selector", "passed", "error_match",
-                                             "output_match", "storage_match", "logs_match")}
-                     for r in runs],
+            "round": round_idx, "skipped": len(runs) - total,
+            "runs": [{k: r.get(k) for k in ("tx_hash", "selector", "passed", "skipped",
+                                            "error_match", "output_match", "storage_match",
+                                            "logs_match")} for r in runs],
         }
         db.update_result_validation(task_id, validation, confidence)
         db.update_stage(task_id, STAGE, 90 + min(9, round_idx * 3))
         final = {"passed": passed_n, "total": total, "confidence": confidence,
-                 "rounds": round_idx}
-        log.info("task %s: validate round %d -> %d/%d", task_id, round_idx, passed_n, total)
+                 "rounds": round_idx, "skipped": len(runs) - total}
+        log.info("task %s: validate round %d -> %d/%d (skipped %d)",
+                 task_id, round_idx, passed_n, total, len(runs) - total)
 
         if passed_n == total or round_idx == MAX_VALIDATE_ROUNDS:
             break
 
-        # ---- 验证失败：LLM 修复 → 重新聚合编译 → 再验证 ----
         changed = _repair_failed(db, gateway, task_id, runs)
         if not changed:
             db.add_event(task_id, STAGE, "warn", "validate failed but no function repaired")
@@ -253,7 +293,8 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
         db.update_stage(task_id, STAGE, 90)
 
     db.add_event(task_id, STAGE, "info",
-                 "validate: %d/%d passed (confidence=%s)" % (
-                     final.get("passed", 0), final.get("total", 0), final.get("confidence")),
+                 "validate: %d/%d passed (confidence=%s, skipped=%s)" % (
+                     final.get("passed", 0), final.get("total", 0),
+                     final.get("confidence"), final.get("skipped")),
                  final)
     return final

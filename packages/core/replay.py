@@ -123,3 +123,34 @@ def trace_tx(url: str, tx_hash: str, tracer: str,
     if tracer_config:
         cfg["tracerConfig"] = tracer_config
     return rpc_call(url, "debug_traceTransaction", [tx_hash, cfg])
+
+
+def adjust_fee(call: Dict[str, Any], base_fee_hex: Optional[str]) -> Dict[str, Any]:
+    """把 gasPrice/maxFeePerGas 提到 >= block base fee*2，避免 traceCall 报
+    `max fee per gas less than block base fee`（block-1 的 base fee 可能高于 tx 的 maxFee）。"""
+    if not base_fee_hex:
+        return call
+    try:
+        base = int(base_fee_hex, 16)
+    except (TypeError, ValueError):
+        return call
+    need = base * 2
+    if call.get("maxFeePerGas"):
+        try:
+            if int(call["maxFeePerGas"], 16) < need:
+                call["maxFeePerGas"] = hex(need)
+        except ValueError:
+            pass
+        if call.get("maxPriorityFeePerGas"):
+            try:
+                if int(call["maxPriorityFeePerGas"], 16) > int(call["maxFeePerGas"], 16):
+                    call["maxPriorityFeePerGas"] = call["maxFeePerGas"]
+            except ValueError:
+                pass
+    elif call.get("gasPrice"):
+        try:
+            if int(call["gasPrice"], 16) < need:
+                call["gasPrice"] = hex(need)
+        except ValueError:
+            pass
+    return call

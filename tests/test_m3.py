@@ -102,3 +102,20 @@ def test_tenderly_summarize_internal_call_selector():
     s = summarize(raw, "0xcontract")
     assert s["selector"] == "0x095ea7b3"
     assert s["selectors"] == ["0x095ea7b3"]
+
+
+def test_adjust_fee_raises_max_fee():
+    from packages.core.replay import adjust_fee
+
+    call = {"maxFeePerGas": "0x100", "maxPriorityFeePerGas": "0x10"}
+    adjust_fee(call, "0x100")  # base=256 -> need 512
+    assert int(call["maxFeePerGas"], 16) >= 512
+    assert int(call["maxPriorityFeePerGas"], 16) <= int(call["maxFeePerGas"], 16)
+
+
+def test_adjust_fee_legacy_gas_price():
+    from packages.core.replay import adjust_fee
+
+    call = {"gasPrice": "0x10"}
+    adjust_fee(call, "0x100")
+    assert int(call["gasPrice"], 16) >= 512
