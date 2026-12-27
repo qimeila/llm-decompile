@@ -12,3 +12,4 @@ build/
 dist/
 etherscan.ini
 llmgateway.ini
+solidrpc.ini
