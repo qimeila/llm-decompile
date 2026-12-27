@@ -203,7 +203,7 @@ llm-decompile/
 - **M0**：SQL 迁移 + FastAPI POST/GET + Worker 认领 + Alchemy 取 bytecode + `code_hash`
 - **M1**：Heimdall + Gigahorse 产物解析入库（TAC / 函数签名 / 调用边）
 - **M2**：**Tenderly trace 注入（关键具体值 → prompt）** + prompt 组装 + LLM gateway + solc 局部修复 + 聚合
-- **M3**：**语义验证 = debug_traceCall + stateOverride 差分回放**（archive RPC 模拟单笔历史交易：替换目标地址 code → 对比 storage / logs / return / revert）
+- **M3**：**语义验证 = debug_traceCall + stateOverride 差分回放（闭环）**：基线为链上实际执行（`debug_traceTransaction`），候选为 `debug_traceCall` + stateOverride；不一致 → diff 回传 LLM 局部修复 → 重新聚合编译 → 再验证（最多 3 轮）
 - **M4**：鉴权/限流/监控/成本统计/多链
 
 ## 10. 语义验证（差分回放，M3 细节）

@@ -148,3 +148,12 @@ v2rayA 2.5.18 不支持 `httpupgrade` 传输，改用 sing-box：
   - WETH：2/3 通过，confidence 0.667 —— 失败那笔 output 1 vs 0，正是 `func_0x68c` 返回值 bug
   - USDC：3/3 通过，confidence 1.0
 - 修复：EIP-1559 交易不能同时传 `gasPrice` 与 `maxFeePerGas`（build_call 已处理）；block number int 转换
+
+
+## M3 闭环修复（2026-12-27 追加）
+
+- 基线改为 `debug_traceTransaction(tx_hash)`（实际链上执行结果），候选仍是 `debug_traceCall(tx, block-1)` + `stateOverrides(code=反编译)`
+- validate 设 `MAX_VALIDATE_TXS=8`（按 selector 去重，WETH 取到 6 笔：approve/deposit/transfer/withdraw + 2 个 fallback 调用）
+- **验证失败 → 闭环修复**：diff（actual vs candidate 的 output/error/storage）回传 LLM → 修 entry 函数 + 直接 callee（`call_edges`）→ `run_aggregate` 重建+编译 → 再验证；`MAX_VALIDATE_ROUNDS=3`
+- 实测 WETH：round0 5/6（transfer 失败）→ LLM 修 `0x370` / `0x68c` → round1 **6/6，confidence=1.0**
+- 注意：修复是局部（transfer 改成传 arg3=1）→ 未出现在验证样本里的 `transferFrom` 仍可能返回 false；提示需要更大 tx 覆盖
