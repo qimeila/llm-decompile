@@ -1,6 +1,7 @@
 """Etherscan v2 API: 合约历史交易列表。"""
 from __future__ import annotations
 
+import time
 from typing import Any, Dict, List
 
 import httpx
@@ -28,9 +29,20 @@ def fetch_txlist(api_key: str, chain_id: int, address: str, offset: int = 100) -
         "sort": "desc",
         "apikey": api_key,
     }
-    resp = httpx.get(ETHERSCAN_V2, params=params, timeout=25)
-    resp.raise_for_status()
-    body = resp.json()
+    last = None
+    body = None
+    for attempt in range(1, 4):
+        try:
+            resp = httpx.get(ETHERSCAN_V2, params=params, timeout=25)
+            resp.raise_for_status()
+            body = resp.json()
+            break
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            if attempt < 3:
+                time.sleep(1.0 * attempt)
+    if body is None:
+        raise EtherscanError("etherscan request failed: %s" % last)
 
     if str(body.get("status")) == "1":
         return body.get("result") or []

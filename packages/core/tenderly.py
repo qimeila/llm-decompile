@@ -5,6 +5,7 @@ GET https://api.tenderly.co/api/v1/public-contract/{chain_id}/trace/{tx_hash}
 """
 from __future__ import annotations
 
+import time
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -20,11 +21,21 @@ class TenderlyError(RuntimeError):
 
 def fetch_trace(chain_id: int, tx_hash: str, timeout: float = 60.0) -> Dict[str, Any]:
     url = "%s/%d/trace/%s" % (TENDERLY_PUBLIC_TRACE, chain_id, tx_hash)
-    resp = httpx.get(url, timeout=timeout)
-    if resp.status_code == 404:
-        raise TenderlyError("trace not found: %s" % tx_hash)
-    resp.raise_for_status()
-    return resp.json()
+    last = None
+    for attempt in range(1, 4):
+        try:
+            resp = httpx.get(url, timeout=timeout)
+            if resp.status_code == 404:
+                raise TenderlyError("trace not found: %s" % tx_hash)
+            resp.raise_for_status()
+            return resp.json()
+        except TenderlyError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            if attempt < 3:
+                time.sleep(1.0 * attempt)
+    raise TenderlyError("tenderly request failed: %s" % last)
 
 
 def _selector(inp: Optional[str]) -> Optional[str]:
