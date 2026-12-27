@@ -15,7 +15,7 @@ def compile_source(source: str, filename: str = "Decompiled.sol",
         "language": "Solidity",
         "sources": {filename: {"content": source}},
         "settings": {
-            "outputSelection": {"*": {"*": ["abi", "evm.bytecode.object"]}},
+            "outputSelection": {"*": {"*": ["abi", "evm.bytecode.object", "evm.deployedBytecode.object"]}},
         },
     }
     try:
@@ -50,11 +50,15 @@ def compile_source(source: str, filename: str = "Decompiled.sol",
 
     abi: Optional[Any] = None
     bytecode: Optional[str] = None
+    deployed: Optional[str] = None
     for _fname, contracts in (out.get("contracts") or {}).items():
         for _cname, c in contracts.items():
             abi = c.get("abi")
-            bytecode = ((c.get("evm") or {}).get("bytecode") or {}).get("object")
+            evm = c.get("evm") or {}
+            bytecode = (evm.get("bytecode") or {}).get("object")
+            deployed = (evm.get("deployedBytecode") or {}).get("object")
             break
         break
 
-    return {"ok": not errors, "errors": errors, "abi": abi, "bytecode": bytecode}
+    return {"ok": not errors, "errors": errors, "abi": abi,
+            "bytecode": bytecode, "deployed_bytecode": deployed}
