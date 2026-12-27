@@ -93,3 +93,13 @@ v2rayA 2.5.18 不支持 `httpupgrade` 传输，改用 sing-box：
 - 已执行 `supabase/migrations/0001_init.sql`：6 张表（tasks / task_events / bytecodes / results / function_results / validation_runs）+ 索引 + 触发器
 - 已对 6 张表开启 RLS（无 policy；service_role / SECRET_KEY 可访问，anon 不可）
 - 凭据放 `supabase.ini`（SECRET_KEY / APIURL / Connection_string），不入库
+
+## M0 部署（2026-12-27）
+
+- 代码：`/opt/llm-decompile`（clone 自 github.com/qimeila/llm-decompile），`.venv` 安装 `-e .`
+- ini：`supabase.ini` / `alchemy.ini` 已 scp 到 `/opt/llm-decompile/`（gitignore）
+- systemd：
+  - `llm-decompile-api.service` → `uvicorn apps.api.main:app --host 127.0.0.1 --port 8000`
+  - `llm-decompile-worker.service` → `python -m apps.worker.main`
+- 实测：POST USDC `0xA0b8...eB48` chain 1 → 202 → worker 认领 → done
+  （code_hash `0xd80d4b7c...`, bytecode_size 2186）；重复 POST 命中缓存；EOA 返回 NO_CODE
