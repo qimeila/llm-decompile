@@ -1,13 +1,13 @@
 # llm-decompile
 
-基于 LLM 的 Solidity 反编译流水线。当前进度：**M1**（M0 + Heimdall 签名 + Gigahorse TAC/调用边）。
+基于 LLM 的 Solidity 反编译流水线。当前进度：**M2**（M0 + M1 + Tenderly trace 注入 + LLM 生成 + solc 修复 + 聚合输出）。
 
 ## 结构
 
 ```
 apps/api/          FastAPI: GET /api/v1/contracts/{chain_id}/{address}
 apps/worker/       流水线 Worker（FOR UPDATE SKIP LOCKED 认领任务）
-  └── stages/      fetch_bytecode → heimdall → gigahorse
+  └── stages/      fetch_bytecode → trace → heimdall → gigahorse → assemble → llm → aggregate
 packages/core/     配置加载、Postgres 访问、Alchemy RPC、keccak
 supabase/migrations/  表结构 SQL
 docs/              architecture.md / environment-setup.md
@@ -53,7 +53,7 @@ curl http://127.0.0.1:8000/healthz
 | `API_KEY` | 可选，设置后 API 要求 `X-API-Key` |
 | `WORKER_POLL_INTERVAL` | 默认 2s |
 
-## API（M0）
+## API
 
 只有一个公开接口（get-or-create）：
 

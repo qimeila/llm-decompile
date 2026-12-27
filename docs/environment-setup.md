@@ -118,3 +118,17 @@ v2rayA 2.5.18 不支持 `httpupgrade` 传输，改用 sing-box：
 - 实测（服务器）：
   - WETH `0xC02a...`：18 functions / 23 signatures / 14 call edges，~34s
   - USDC `0xA0b8...`（代理合约）：17 functions / 8 call edges，~30s
+
+## M2 部署（2026-12-27）
+
+- 新 ini：`etherscan.ini`（etherscan_api_key）、`llmgateway.ini`（APIURL / apikey / model / efficiency）
+  —— 已加入 .gitignore，仅 scp 到服务器 `/opt/llm-decompile/`
+- 迁移 `0003_m2.sql`：`traces` 表；`function_results` 加 `func_key` / `prompt`
+- Worker 流水线：`fetch_bytecode → trace → heimdall → gigahorse → assemble → llm → aggregate`
+  - `trace`：Etherscan v2 `txlist` → 按 selector 去重挑 8 笔 → Tenderly public trace → 摘要（storage slot 读写值 / calls）
+  - `assemble`：per-function prompt（TAC + 调用关系 + 链上具体值；存储用 `_sload/_sstore` 辅助函数）
+  - `llm`：LLM gateway `/v1/chat/completions`（deepseek-v4.1-flash-1214）逐函数生成
+  - `aggregate`：拼 `contract Decompiled` + solc standard-json 编译 + 局部修复（最多 3 轮）
+- 修复：solc 报错按 sourceLocation 映射到函数；修复 prompt 附上「同合约已生成函数签名」以对齐调用参数
+- 实测 WETH：13 函数生成 → 编译失败（内部函数签名不一致）→ 2 轮修复 → **compiled=True**
+  - final source 存 `results.source`，API `GET /api/v1/contracts/1/0xC02a...` 返回 done + source
