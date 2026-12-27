@@ -96,6 +96,9 @@ class Worker:
 def main() -> None:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # httpx 会把带 API key 的 URL 打进日志，降噪
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     settings = load_settings()
     db = Database(settings.database_url)
     rpc = AlchemyClient(settings)

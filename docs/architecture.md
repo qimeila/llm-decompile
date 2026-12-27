@@ -115,6 +115,9 @@
 - `tasks`：任务 + 队列（id = `'<chain_id>:<address>'`，含 `FOR UPDATE SKIP LOCKED` 认领）
 - `task_events`：阶段日志
 - `bytecodes`：按 `code_hash` 缓存字节码
+- **`functions`（M1）**：按函数 TAC + 函数边界（`func_key` / `name` / `selector` / `is_public` / `tac` jsonb / `tac_text`）
+- **`signatures`（M1）**：selector → 签名/参数（`source` = heimdall | gigahorse）
+- **`call_edges`（M1）**：内部调用边（`caller` → `callee`，含 block 偏移）
 - `results`：最终源码 / ABI / 置信度 / 产物
 - `function_results`：函数级中间结果（修复轮次 / token 用量）
 - `validation_runs`：差分回放记录
