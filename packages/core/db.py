@@ -5,7 +5,6 @@ import json
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, Optional, Tuple
 
-from psycopg import errors
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
@@ -92,25 +91,29 @@ class Database:
                 )
                 return cur.fetchone()
 
-    def create_task(self, chain_id: int, address: str) -> Tuple[Dict[str, Any], bool]:
-        """返回 (task, created)。并发插入撞唯一索引时返回已有活跃任务。"""
-        try:
-            with self.connection() as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        insert into public.tasks (chain_id, address)
-                        values (%s, %s)
-                        returning *
-                        """,
-                        (chain_id, address),
-                    )
-                    return cur.fetchone(), True
-        except errors.UniqueViolation:
-            existing = self.find_active_task(chain_id, address)
-            if existing is not None:
-                return existing, False
-            raise
+    @staticmethod
+    def task_id(chain_id: int, address: str) -> str:
+        return "%d:%s" % (chain_id, address)
+
+    def get_or_create_task(self, chain_id: int, address: str) -> Tuple[Dict[str, Any], bool]:
+        """task id 确定性生成（chain_id:address）。返回 (task, created)。"""
+        task_id = self.task_id(chain_id, address)
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    insert into public.tasks (id, chain_id, address)
+                    values (%s, %s, %s)
+                    on conflict (id) do nothing
+                    returning *
+                    """,
+                    (task_id, chain_id, address),
+                )
+                row = cur.fetchone()
+                if row is not None:
+                    return row, True
+                cur.execute("select * from public.tasks where id = %s", (task_id,))
+                return cur.fetchone(), False
 
     def claim_task(self, worker_id: str) -> Optional[Dict[str, Any]]:
         """FOR UPDATE SKIP LOCKED 认领一个 queued 任务。"""

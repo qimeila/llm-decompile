@@ -21,16 +21,23 @@ def test_hex_to_bytes():
 
 
 def test_address_validation():
-    from apps.api.main import CreateTaskRequest
+    from apps.api.main import normalize_address
 
-    req = CreateTaskRequest(chain_id=1, address="0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2")
-    assert req.address == "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+    assert normalize_address("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2") == \
+        "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
 
-    with pytest.raises(Exception):
-        CreateTaskRequest(chain_id=1, address="0x123")
+    with pytest.raises(ValueError):
+        normalize_address("0x123")
 
-    with pytest.raises(Exception):
-        CreateTaskRequest(chain_id=1, address="not-an-address")
+    with pytest.raises(ValueError):
+        normalize_address("not-an-address")
+
+
+def test_task_id_deterministic():
+    from packages.core.db import Database
+
+    assert Database.task_id(1, "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2") == \
+        "1:0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
 
 
 def test_supported_chains():

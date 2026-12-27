@@ -35,39 +35,38 @@
 - **不引入 Redis / 消息队列**：`tasks` 表即队列，`FOR UPDATE SKIP LOCKED` 认领任务。
 - **API 与 Worker 分离**：API 只做校验 / 建任务 / 查结果；重活（RPC、LLM、docker）都在 Worker。
 - **状态统一写 Supabase**：一次任务的进度/结果/日志全在 Postgres，API 无状态，可水平扩。
-- **去重**：同一 `(chain_id, address)` 同时只允许一个活跃任务；完成结果命中直接返回；`code_hash` 级缓存可跨地址复用。
+- **去重**：任务 id 确定性为 `<chain_id>:<address>`（一个合约一行，天然幂等）；`code_hash` 级缓存可跨地址复用。
 
 ## 3. API（/api/v1）
 
-鉴权：`X-API-Key: <key>`（MVP 单 key；后续换 Supabase JWT）
+鉴权：`X-API-Key: <key>`（可选，设了 API_KEY 才校验）。
 
-### POST /api/v1/tasks —— 建任务（幂等）
+**只有一个公开接口**（get-or-create：没有任务就创建，有就返回状态/结果）：
 
-请求：
-
-```json
-{ "chain_id": 1, "address": "0x6B175474E89094C44Da98b954EedeAC495271d0F" }
-```
+### GET /api/v1/contracts/{chain_id}/{address}
 
 处理逻辑：
 
 1. 校验 `chain_id` 在支持列表、地址合法 → 否则 400。
-2. 若存在活跃任务（queued/running）→ **200**，返回同一个 task，`status: pending`。
-3. 若存在已完成任务 → **200**，直接返回 `status: done` + `source`（缓存命中）。
-4. 否则 INSERT 新任务 → **202**，`status: pending`。
+2. 任务 id 是确定性的：`'<chain_id>:<address>'`（小写），如 `1:0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2`。
+3. 查 `tasks`：没有就 INSERT（`status=queued`）；有就直接返回当前状态（queued/running/done/failed）。
+4. 响应统一 **200**，用 `status` 区分。
 
 响应（pending）：
 
 ```json
-{ "task_id": "0b0f...e9a1", "status": "pending", "stage": "queued", "progress": 0 }
+{ "task_id": "1:0x6b17...", "chain_id": 1, "address": "0x6b17...",
+  "status": "pending", "stage": "gigahorse", "progress": 40 }
 ```
 
 响应（done）：
 
 ```json
 {
-  "task_id": "0b0f...e9a1",
+  "task_id": "1:0x6b17...",
   "status": "done",
+  "code_hash": "0xd0a0...",
+  "bytecode_size": 3124,
   "contract_name": "Contract_0x6b17...",
   "source": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24; ...",
   "compiled": true,
@@ -79,24 +78,9 @@
 响应（failed）：
 
 ```json
-{ "task_id": "...", "status": "failed", "error": { "code": "NO_CODE", "message": "address has no bytecode" } }
+{ "task_id": "1:0x6b17...", "status": "failed",
+  "error": { "code": "NO_CODE", "message": "address has no bytecode" } }
 ```
-
-### GET /api/v1/tasks/{task_id}
-
-返回同上（pending 时带 `stage` + `progress`）：
-
-```json
-{ "task_id": "...", "status": "pending", "stage": "gigahorse", "progress": 40 }
-```
-
-### GET /api/v1/tasks/{task_id}/source
-
-完成时返回 `text/plain` 源码（否则 409）。
-
-### GET /api/v1/contracts/{chain_id}/{address}
-
-返回该合约最近一个 task（等价于按地址查任务）。
 
 ### GET /healthz
 
@@ -128,7 +112,7 @@
 
 见 `supabase/migrations/0001_init.sql`：
 
-- `tasks`：任务 + 队列（含 `FOR UPDATE SKIP LOCKED` 认领、唯一活跃索引）
+- `tasks`：任务 + 队列（id = `'<chain_id>:<address>'`，含 `FOR UPDATE SKIP LOCKED` 认领）
 - `task_events`：阶段日志
 - `bytecodes`：按 `code_hash` 缓存字节码
 - `results`：最终源码 / ABI / 置信度 / 产物

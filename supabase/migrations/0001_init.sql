@@ -7,7 +7,7 @@ create extension if not exists pgcrypto;
 -- tasks：任务表，同时充当队列（FOR UPDATE SKIP LOCKED）
 -- ---------------------------------------------------------------------------
 create table if not exists public.tasks (
-  id           uuid primary key default gen_random_uuid(),
+  id           text    primary key,              -- '<chain_id>:<小写地址>'，如 '1:0xc02a...'
   chain_id     integer not null,
   address      text    not null,                 -- 小写 0x... 地址
   code_hash    text,                             -- keccak256(runtime bytecode)

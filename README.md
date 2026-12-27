@@ -5,7 +5,7 @@
 ## 结构
 
 ```
-apps/api/          FastAPI: POST /api/v1/tasks, GET /api/v1/tasks/{id}, ...
+apps/api/          FastAPI: GET /api/v1/contracts/{chain_id}/{address}
 apps/worker/       流水线 Worker（FOR UPDATE SKIP LOCKED 认领任务）
   └── stages/      fetch_bytecode (M0) / 后续 trace, heimdall, gigahorse, ...
 packages/core/     配置加载、Postgres 访问、Alchemy RPC、keccak
@@ -55,8 +55,9 @@ curl http://127.0.0.1:8000/healthz
 
 ## API（M0）
 
-- `POST /api/v1/tasks` `{"chain_id": 1, "address": "0x..."}` → 202 pending / 200 pending（已有活跃任务）/ 200 done（缓存命中）
-- `GET /api/v1/tasks/{task_id}` → pending 带 stage/progress；done 带 code_hash/bytecode_size（M2 后有 source）
-- `GET /api/v1/tasks/{task_id}/source` → done 时 `text/plain`
-- `GET /api/v1/contracts/{chain_id}/{address}` → 该合约最近一个任务
-- `GET /healthz`
+只有一个公开接口（get-or-create）：
+
+- `GET /api/v1/contracts/{chain_id}/{address}` → 200，`status` = `pending` / `done` / `failed`
+  - 没有任务就创建（queued）；有就返回当前状态/结果
+  - 任务 id 确定性：`<chain_id>:<address>`，如 `1:0xc02a...`
+- `GET /healthz` → `{"ok": true, "db": true}`
