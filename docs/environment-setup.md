@@ -99,7 +99,7 @@ v2rayA 2.5.18 不支持 `httpupgrade` 传输，改用 sing-box：
 - 代码：`/opt/llm-decompile`（clone 自 github.com/qimeila/llm-decompile），`.venv` 安装 `-e .`
 - ini：`supabase.ini` / `alchemy.ini` 已 scp 到 `/opt/llm-decompile/`（gitignore）
 - systemd：
-  - `llm-decompile-api.service` → `uvicorn apps.api.main:app --host 127.0.0.1 --port 8000`
+  - `llm-decompile-api.service` → `uvicorn apps.api.main:app --host 0.0.0.0 --port 80`（需 NAT 映射 80）
   - `llm-decompile-worker.service` → `python -m apps.worker.main`
 - 实测：POST USDC `0xA0b8...eB48` chain 1 → 202 → worker 认领 → done
   （code_hash `0xd80d4b7c...`, bytecode_size 2186）；重复 POST 命中缓存；EOA 返回 NO_CODE

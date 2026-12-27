@@ -31,15 +31,18 @@ python3 -m venv .venv
 ## 服务器部署（Debian 13）
 
 代码：`/opt/llm-decompile`（从 GitHub 同步），虚拟环境 `.venv`。
-systemd 服务：`llm-decompile-api`（127.0.0.1:8000）、`llm-decompile-worker`。
+systemd 服务：`llm-decompile-api`（0.0.0.0:80）、`llm-decompile-worker`。
 
 ```bash
 # 查看状态
 systemctl status llm-decompile-api llm-decompile-worker
 journalctl -u llm-decompile-worker -f
 
-# 本机访问 API（SSH 隧道）
-ssh -N -L 8000:127.0.0.1:8000 -p 47735 root@103.236.71.18
+# 服务器上 API 监听 0.0.0.0:80（需云厂商把 80 映射到该 VM）
+curl http://<server-ip>/healthz
+
+# 或 SSH 隧道（未映射 80 时）
+ssh -N -L 8000:127.0.0.1:80 -p 47735 root@103.236.71.18
 curl http://127.0.0.1:8000/healthz
 ```
 
