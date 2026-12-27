@@ -69,3 +69,18 @@ def test_build_call_legacy_has_gasprice():
     call = build_call(tx)
     assert call["gasPrice"] == "0x1"
     assert "maxFeePerGas" not in call
+
+
+def test_repair_message_contains_diff():
+    from apps.worker.stages.validate import repair_message
+
+    msg = repair_message(
+        {"tx_hash": "0xabc", "selector": "0xa9059cbb", "name": "transfer"},
+        {"baseline_output": "0x01", "candidate_output": "0x00",
+         "baseline_error": None, "candidate_error": None, "storage_equal": True},
+        ["// func_0x68c\nfunction func_0x68c(...) {}"],
+    )
+    assert "0x01" in msg and "0x00" in msg
+    assert "transfer" in msg
+    assert "related" in msg.lower() or "相关函数" in msg
+    assert "func_0x68c" in msg

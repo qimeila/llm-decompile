@@ -114,3 +114,12 @@ def compare(baseline_call: Optional[Dict[str, Any]], candidate_call: Optional[Di
             "candidate_storage": storage_diff(candidate_pre, contract),
         },
     }
+
+
+def trace_tx(url: str, tx_hash: str, tracer: str,
+             tracer_config: Optional[Dict[str, Any]] = None) -> Any:
+    """debug_traceTransaction：实际链上执行结果（baseline）。"""
+    cfg: Dict[str, Any] = {"tracer": tracer}
+    if tracer_config:
+        cfg["tracerConfig"] = tracer_config
+    return rpc_call(url, "debug_traceTransaction", [tx_hash, cfg])
