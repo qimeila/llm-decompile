@@ -56,10 +56,13 @@ def build_call(tx: Dict[str, Any]) -> Dict[str, Any]:
 
 def trace_call(url: str, call: Dict[str, Any], block: str, tracer: str,
                tracer_config: Optional[Dict[str, Any]] = None,
-               state_override: Optional[Dict[str, Any]] = None) -> Any:
+               state_override: Optional[Dict[str, Any]] = None,
+               block_overrides: Optional[Dict[str, Any]] = None) -> Any:
     cfg: Dict[str, Any] = {"tracer": tracer}
     if tracer_config:
         cfg["tracerConfig"] = tracer_config
+    if block_overrides:
+        cfg["blockOverrides"] = block_overrides
     if state_override:
         cfg["stateOverrides"] = state_override
     return rpc_call(url, "debug_traceCall", [call, block, cfg])

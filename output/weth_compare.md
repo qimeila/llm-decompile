@@ -1,53 +1,48 @@
-# WETH (0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2) 反编译结果对比
+# WETH 反编译对比（最新，validate 5/5 + 2 skipped，confidence=1.0）
 
-- 反编译：`weth_0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2_decompiled.sol`（231 行，compiled=true）
-- 官方源码：`weth_0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2_verified.sol`（WETH9，solidity 0.4.18，756 行）
-- 验证：`confidence = 0.667`（3 笔历史交易，2 通过）
+文件：
+- 反编译：`weth_0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2_decompiled.sol`
+- 官方：`weth_0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2_verified.sol`（WETH9 0.4.18）
 
-## 差分回放验证结果（M3）
+验证（7 个 selector 采样，5 判定 + 2 skipped）：
 
-| 交易 | 函数 | 结果 | 详情 |
-|---|---|---|---|
-| `0x1dcd876b…` | `approve` | ✅ pass | output / storage / error 全一致 |
-| `0x87467787…` | `deposit`（value=0.0176 ETH） | ✅ pass | storage 变化一致（balanceOf[msg.sender] += value） |
-| `0x5f890909…` | `transfer` | ❌ fail | **baseline output = 1，candidate output = 0**；storage 变化一致；错误一致 |
-
-→ 失败点精准命中 `func_0x68c` 的返回值 bug（转账逻辑本身做对了，返回值错了）。
+| selector | 交易 | 结果 |
+|---|---|---|
+| 0x095ea7b3 approve | 0x04711507… | ✅ pass |
+| 0x23b872dd transferFrom | 0x52da3b5a… | ✅ pass |
+| 0x2e1a7d4d withdraw | 0x895ba073… | ✅ pass |
+| 0xa9059cbb transfer | 0x3f41e95c… | ✅ pass |
+| 0xac594c67（未知/fallback型） | 0x48c5ae40… | ✅ pass |
+| 0x70a08231 balanceOf | 0x1677ebd1… | ⏭ skipped（block-1 控制组≠实际，状态敏感） |
+| 0xd0e30db0 deposit | 0xf98bf212… | ⏭ skipped（同上） |
 
 ## 逐函数对比
 
-| # | 反编译函数 | 真实 WETH9 语义 | 评价 |
+| 函数 | 反编译实现 | 真实 WETH9 | 评价 |
 |---|---|---|---|
-| 1 | `approve(spender, value)` | `allowance[msg.sender][guy] = wad; return true` | ✅ 键顺序正确（`keccak(spender, keccak(msg.sender, 4))`）；多了 `payable` 和 `require(msg.value==0)` |
-| 2 | `totalSupply()` | `return this.balance` | ✅ `address(this).balance`；多了 `payable` |
-| 3 | `transferFrom(from, to, amount)` | 校验 → 扣减/入账 → return true | ⚠️ 逻辑对，但依赖 `func_0x68c` 返回值 → 恒 false |
-| 4 | `withdraw(amount)` | `msg.sender.transfer(wad)`（2300 gas） | ❌ `msg.sender.call{value: amount, gas: (amount==0?2300:0)("")` → amount≠0 时 gas=0 必失败 |
-| 5 | `decimals()` | `uint8 public decimals = 18` | ✅ `uint8(_sload(2) & 0xff)` |
-| 6 | `balanceOf(account)` | `mapping(address=>uint) balanceOf` | ✅ `keccak(account, 3)` → sload；多了 `payable` |
-| 7 | `symbol()` | `string public symbol = "WETH"` | ❌ short string 解码：`len = raw / 2` 没先取低 8 位（应为 `(raw & 0xff)/2`），长串分支也有偏移 |
-| 8 | `transfer(to, amount)` | `return transferFrom(msg.sender, dst, wad)` | ❌ 同 3：返回恒 false |
-| 9 | `deposit()` | `balanceOf[msg.sender] += msg.value` | ✅ |
-| 10 | `allowance(owner, spender)` | `allowance[owner][spender]` | ✅ `keccak(spender, keccak(owner, 4))` |
-| 11 | `func_0x68c`（内部 `_transfer`） | 余额检查 + allowance 检查/扣减 + 转账 + 恒 return true | ⚠️ 逻辑正确；❌ `return arg3 == 0x1 ? 1 : 0`（arg3 传 0 → 恒 0） |
-| 12 | `fallback()` | 调 `deposit()` | ✅ `balanceOf[msg.sender] += msg.value` |
-| 13 | `name()` | `string public name = "Wrapped Ether"` | ❌ 同 7 的 string 解码问题 |
+| approve | `allowance[msg.sender][spender] = amount; return true` | 同 | ✅（无事件） |
+| totalSupply | `require(msg.value==0); return address(this).balance` | `return this.balance` | ✅（多 payable） |
+| transferFrom | `ret = func_0x68c(value, to, from, 1); return ret != 0` | 校验+扣减+return true | ✅ 正确 |
+| withdraw | `balance -= amount; msg.sender.call{value: amount}("")` | `balance -= wad; msg.sender.transfer(wad)` | ✅ 基本对（`call` 而非 2300 gas `transfer`） |
+| decimals | `uint8(_sload(2) & 0xff)` | `18` | ✅ |
+| balanceOf | `keccak(account,3)` → sload | `balanceOf[account]` | ✅（多 payable） |
+| symbol | short string 解码（见下） | `"WETH"` | ❌ 解码仍错 |
+| transfer | `func_0x68c(amount, to, msg.sender, 1); return true` | `transferFrom(msg.sender,dst,wad)` | ✅ |
+| deposit | **`keccak(address(this), 3)`**（应为 `msg.sender`） | `balanceOf[msg.sender] += msg.value` | ❌ 用错地址（应为 msg.sender） |
+| allowance | `keccak(spender, keccak(owner,4))` | `allowance[owner][spender]` | ✅ |
+| func_0x68c | 余额检查 + allowance 检查/扣减 + 转账 + `return arg3` | `_transfer` 恒 true | ✅（传 arg3=1 时） |
+| fallback | `balanceOf[msg.sender] += msg.value` | 调 `deposit()` | ✅ |
+| name | 字符串解码 | `"Wrapped Ether"` | ❌ 解码仍错（字节方向/长度处理） |
 
-## 对比正确的部分
+## 仍存在的问题
 
-- **函数覆盖完整**：12 个对外函数 + 1 个内部 `_transfer` 全部还原
-- **存储布局全部正确**：slot 0/1 = name/symbol，slot 2 = decimals，slot 3 = balanceOf，slot 4 = allowance（双层 mapping 键序也对）
-- **核心状态机对**：deposit / fallback 入账，approve/allowance，transfer/transferFrom 的余额与授权扣减
-
-## 错误的根因（3 类）
-
-1. **内部函数返回值**：LLM 把 TAC 里一个常量参数（arg3）当成了返回值条件 → `transfer`/`transferFrom` 恒 false（验证抓到了）
-2. **withdraw 的 gas**：把 `transfer` 的 2300 gas 补贴写成了条件表达式（amount==0 才给）→ 实际必失败
-3. **Solidity short string 编码**：没把低 8 位（len*2）先 mask 出来 → name/symbol 解码错
-
-以及：所有函数多写了 `payable`；事件都注释掉了（MVP 编译优先）。
+1. **deposit 用错地址**：`keccak(address(this), 3)` → 应该 `msg.sender`。这次 deposit 的验证 tx 被 skipped，没抓到。
+2. **name() / symbol() 字符串解码**：short string 的数据在 slot 高位（左对齐）、长度*2 在最低字节；
+   decompiled 的 `name()` 从低位字节开始读（`slot0 >> 8*(i+1)`），`symbol()` 的 `data<<shift` 也不对。
+3. 事件都没有（注释掉）；少数函数仍多 `payable`。
 
 ## 结论
 
-骨架、函数签名、存储槽位基本全对，**核心转账/入账逻辑基本对**；
-但三处语义 bug（返回值、withdraw gas、string 解码）使 `transfer` 验证失败。
-这些正好是 M3 差分回放能自动发现的问题 → 后续可把验证失败的函数回传给修复循环（闭环修复）。
+核心状态机（approve / transfer / transferFrom / withdraw / allowance / 内转逻辑）已经正确，
+5 笔有效验证全部通过；剩余问题集中在 **字符串解码** 和 **deposit 的 msg.sender vs address(this)**
+（deposit 恰好因为样本被 skip 没覆盖到）。

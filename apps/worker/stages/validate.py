@@ -192,11 +192,28 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
             call = build_call(tx)
             adjust_fee(call, get_base_fee(block))
 
+            blk_info = alchemy.call(task["chain_id"], "eth_getBlockByNumber",
+                                    [hex(int(block_number)), False]) or {}
+            overrides: Dict[str, Any] = {}
+            if blk_info.get("number"):
+                overrides["number"] = blk_info["number"]
+            if blk_info.get("timestamp"):
+                overrides["time"] = blk_info["timestamp"]
+            if blk_info.get("baseFeePerGas"):
+                overrides["baseFee"] = blk_info["baseFeePerGas"]
+            if blk_info.get("gasLimit"):
+                overrides["gasLimit"] = blk_info["gasLimit"]
+            if blk_info.get("miner"):
+                overrides["feeRecipient"] = blk_info["miner"]
+
             actual_call, actual_pre = get_actual(tx_hash)
-            ctrl_call = trace_call(url, call, block, "callTracer", {"withLog": True})
-            ctrl_pre = trace_call(url, call, block, "prestateTracer", {"diffMode": True})
+            ctrl_call = trace_call(url, call, block, "callTracer", {"withLog": True},
+                                   block_overrides=overrides)
+            ctrl_pre = trace_call(url, call, block, "prestateTracer", {"diffMode": True},
+                                  block_overrides=overrides)
 
             item.update({"block_number": int(block_number), "block": block, "call": call,
+                         "block_overrides": overrides,
                          "ctrl_call": ctrl_call, "ctrl_pre": ctrl_pre})
             if not _same_result(ctrl_call, actual_call, contract, ctrl_pre, actual_pre):
                 item["skipped"] = True
@@ -230,9 +247,11 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
                 continue
             try:
                 c_call = trace_call(url, item["call"], item["block"], "callTracer",
-                                    {"withLog": True}, override)
+                                    {"withLog": True}, override,
+                                    block_overrides=item.get("block_overrides"))
                 c_pre = trace_call(url, item["call"], item["block"], "prestateTracer",
-                                   {"diffMode": True}, override)
+                                   {"diffMode": True}, override,
+                                   block_overrides=item.get("block_overrides"))
                 cmp = compare(item["ctrl_call"], c_call, item["ctrl_pre"], c_pre, contract)
                 diff = cmp["diff"]
                 diff["storage_equal"] = bool(cmp["storage_match"])
