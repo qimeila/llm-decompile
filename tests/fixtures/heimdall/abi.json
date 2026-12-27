@@ -1,0 +1,44 @@
+[
+  {
+    "type": "function",
+    "name": "Unresolved_0c55699c",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "Unresolved_60fe47b1",
+    "inputs": [
+      {
+        "name": "arg0",
+        "type": "uint256"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "payable"
+  },
+  {
+    "type": "function",
+    "name": "Unresolved_6d4ce63c",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "event",
+    "name": "Event_df7a95aebff315db1b7716215d602ab537373cdb769232aae6055c06e798425b",
+    "inputs": [],
+    "anonymous": false
+  }
+]

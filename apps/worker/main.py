@@ -1,12 +1,16 @@
-"""llm-decompile worker (M0): claim task -> fetch bytecode -> done."""
+"""llm-decompile worker: claim task -> fetch_bytecode -> heimdall -> gigahorse -> done."""
 from __future__ import annotations
 
 import logging
 import signal
+import tempfile
 import time
+from pathlib import Path
 from typing import Any, Dict
 
 from apps.worker.stages.fetch_bytecode import NoCodeError, run_fetch_bytecode
+from apps.worker.stages.gigahorse import run_gigahorse
+from apps.worker.stages.heimdall import run_heimdall
 from packages.core.config import Settings, load_settings
 from packages.core.db import Database
 from packages.core.rpc import AlchemyClient
@@ -16,6 +20,17 @@ log = logging.getLogger("llm-decompile.worker")
 MAX_ATTEMPTS = 3
 REAP_INTERVAL = 60.0
 REAP_AFTER_MINUTES = 35
+
+
+def task_workdir(task: Dict[str, Any]) -> Path:
+    return Path(tempfile.gettempdir()) / "llm-decompile" / ("%s_%s" % (task["chain_id"], task["address"]))
+
+
+def _hex_body(value: str) -> str:
+    v = (value or "").strip().lower()
+    if v.startswith("0x"):
+        v = v[2:]
+    return v
 
 
 class Worker:
@@ -52,10 +67,19 @@ class Worker:
         log.info("task %s: start (chain=%s address=%s attempt=%s)",
                  task_id, task["chain_id"], task["address"], task.get("attempts"))
         try:
-            run_fetch_bytecode(self.db, self.rpc, task)
-            # ---- M0: pipeline ends after fetch_bytecode ----
-            self.db.mark_done(task_id, stage="fetch_bytecode", progress=100)
-            self.db.add_event(task_id, "fetch_bytecode", "info", "M0 pipeline complete")
+            # ---- M0: fetch bytecode ----
+            code_hash = run_fetch_bytecode(self.db, self.rpc, task)
+            bc = self.db.get_bytecode(code_hash)
+            bytecode_hex = _hex_body(bc["bytecode"]) if bc else ""
+            workdir = task_workdir(task)
+
+            # ---- M1: static analysis ----
+            run_heimdall(self.db, task, workdir, bytecode_hex)
+            run_gigahorse(self.db, task, workdir, bytecode_hex)
+
+            # ---- M1: pipeline ends after gigahorse ----
+            self.db.mark_done(task_id, stage="gigahorse", progress=100)
+            self.db.add_event(task_id, "gigahorse", "info", "M1 pipeline complete")
             log.info("task %s: done", task_id)
         except NoCodeError as exc:
             log.warning("task %s: no code: %s", task_id, exc)

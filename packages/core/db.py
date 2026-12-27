@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
@@ -252,3 +252,71 @@ class Database:
             with conn.cursor() as cur:
                 cur.execute("select * from public.bytecodes where code_hash = %s", (code_hash,))
                 return cur.fetchone()
+
+    # ------------------------------------------------------------- M1 analysis
+    def replace_signatures(self, task_id: str, source: str, rows: List[Dict[str, Any]]) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("delete from public.signatures where task_id = %s and source = %s",
+                            (task_id, source))
+                for row in rows:
+                    if not row.get("selector"):
+                        continue
+                    cur.execute(
+                        """
+                        insert into public.signatures (task_id, selector, signature, args, source)
+                        values (%s, %s, %s, %s::jsonb, %s)
+                        on conflict (task_id, selector, source) do update
+                        set signature = excluded.signature, args = excluded.args
+                        """,
+                        (task_id, row["selector"], row.get("signature"),
+                         json.dumps(row.get("args") or []), source),
+                    )
+
+    def replace_functions(self, task_id: str, rows: List[Dict[str, Any]]) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("delete from public.functions where task_id = %s", (task_id,))
+                for row in rows:
+                    cur.execute(
+                        """
+                        insert into public.functions
+                            (task_id, func_key, name, selector, is_public, is_inner, tac, tac_text)
+                        values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                        """,
+                        (task_id, row["func_key"], row.get("name"), row.get("selector"),
+                         bool(row.get("is_public")), bool(row.get("is_inner")),
+                         json.dumps(row.get("statements") or []), row.get("tac_text")),
+                    )
+
+    def replace_call_edges(self, task_id: str, rows: List[Dict[str, Any]]) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("delete from public.call_edges where task_id = %s", (task_id,))
+                for row in rows:
+                    cur.execute(
+                        """
+                        insert into public.call_edges (task_id, caller, callee, block)
+                        values (%s, %s, %s, %s)
+                        on conflict (task_id, caller, callee, block) do nothing
+                        """,
+                        (task_id, row["caller"], row["callee"], row.get("block")),
+                    )
+
+    def get_functions(self, task_id: str) -> List[Dict[str, Any]]:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("select * from public.functions where task_id = %s order by func_key", (task_id,))
+                return cur.fetchall()
+
+    def get_signatures(self, task_id: str) -> List[Dict[str, Any]]:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("select * from public.signatures where task_id = %s order by selector", (task_id,))
+                return cur.fetchall()
+
+    def get_call_edges(self, task_id: str) -> List[Dict[str, Any]]:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("select * from public.call_edges where task_id = %s", (task_id,))
+                return cur.fetchall()
