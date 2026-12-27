@@ -47,3 +47,25 @@ def test_pick_traces_distinct_selectors():
     ]
     picked = pick_traces(traces)
     assert [t["tx_hash"] for t in picked] == ["a", "c"]
+
+
+def test_build_call_eip1559_no_gasprice():
+    from packages.core.replay import build_call
+
+    tx = {"from": "0xa", "to": "0xb", "gas": "0x1", "value": "0x0", "input": "0x",
+          "gasPrice": "0x1", "maxFeePerGas": "0x2", "maxPriorityFeePerGas": "0x3",
+          "nonce": "0x1", "type": "0x2"}
+    call = build_call(tx)
+    assert "gasPrice" not in call
+    assert call["maxFeePerGas"] == "0x2"
+    assert call["maxPriorityFeePerGas"] == "0x3"
+
+
+def test_build_call_legacy_has_gasprice():
+    from packages.core.replay import build_call
+
+    tx = {"from": "0xa", "to": "0xb", "gas": "0x1", "value": "0x0", "input": "0x",
+          "gasPrice": "0x1", "type": "0x0"}
+    call = build_call(tx)
+    assert call["gasPrice"] == "0x1"
+    assert "maxFeePerGas" not in call

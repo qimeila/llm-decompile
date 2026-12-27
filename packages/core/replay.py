@@ -41,8 +41,14 @@ def build_call(tx: Dict[str, Any]) -> Dict[str, Any]:
         "value": tx.get("value"),
         "data": tx.get("input"),
     }
-    for key in ("gasPrice", "maxFeePerGas", "maxPriorityFeePerGas", "nonce",
-                "accessList", "type"):
+    if tx.get("maxFeePerGas"):
+        # EIP-1559：不能同时给 gasPrice 和 maxFeePerGas
+        call["maxFeePerGas"] = tx["maxFeePerGas"]
+        if tx.get("maxPriorityFeePerGas"):
+            call["maxPriorityFeePerGas"] = tx["maxPriorityFeePerGas"]
+    elif tx.get("gasPrice"):
+        call["gasPrice"] = tx["gasPrice"]
+    for key in ("nonce", "accessList", "type"):
         if tx.get(key):
             call[key] = tx[key]
     return call
