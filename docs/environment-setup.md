@@ -103,3 +103,18 @@ v2rayA 2.5.18 不支持 `httpupgrade` 传输，改用 sing-box：
   - `llm-decompile-worker.service` → `python -m apps.worker.main`
 - 实测：POST USDC `0xA0b8...eB48` chain 1 → 202 → worker 认领 → done
   （code_hash `0xd80d4b7c...`, bytecode_size 2186）；重复 POST 命中缓存；EOA 返回 NO_CODE
+
+## M1 部署（2026-12-27）
+
+- 迁移 `0002_m1_analysis.sql`：新增 `functions` / `signatures` / `call_edges` 三张表（RLS 开启）
+- Worker 新增两个 stage（fetch_bytecode 之后）：
+  - `heimdall`: `heimdall decompile contract.hex --skip-resolving -o <out> -n contract -t 5000`
+    → 解析 `contract-abi.json`（selector + 参数类型原型）
+  - `gigahorse`: `gigahorse-run <workdir> /work/contract.hex --restart`
+    → 解析 `.temp/contract/out/*.csv`（TAC / 函数名 / selector / 调用边）
+- **Heimdall 版本检查坑**：启动时用 1s 超时请求 `api.github.com`，走代理 ~1s 会超时 →
+  已加 `/etc/hosts: 127.0.0.1 api.github.com` + 本地自签 HTTPS mock
+  （`heimdall-mock-api.service`，`/usr/local/bin/heimdall-mock-api.py`，返回 `{"tag_name":"v0.9.3"}`）
+- 实测（服务器）：
+  - WETH `0xC02a...`：18 functions / 23 signatures / 14 call edges，~34s
+  - USDC `0xA0b8...`（代理合约）：17 functions / 8 call edges，~30s

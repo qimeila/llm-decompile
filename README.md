@@ -1,13 +1,13 @@
 # llm-decompile
 
-基于 LLM 的 Solidity 反编译流水线。当前进度：**M0**（任务 API + Worker 认领 + Alchemy 取 bytecode + code_hash）。
+基于 LLM 的 Solidity 反编译流水线。当前进度：**M1**（M0 + Heimdall 签名 + Gigahorse TAC/调用边）。
 
 ## 结构
 
 ```
 apps/api/          FastAPI: GET /api/v1/contracts/{chain_id}/{address}
 apps/worker/       流水线 Worker（FOR UPDATE SKIP LOCKED 认领任务）
-  └── stages/      fetch_bytecode (M0) / 后续 trace, heimdall, gigahorse, ...
+  └── stages/      fetch_bytecode → heimdall → gigahorse
 packages/core/     配置加载、Postgres 访问、Alchemy RPC、keccak
 supabase/migrations/  表结构 SQL
 docs/              architecture.md / environment-setup.md
