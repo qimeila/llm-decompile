@@ -22,6 +22,10 @@ def validate_function_source(code: str) -> List[str]:
         errors.append("no Solidity function/fallback/receive definition found")
     if _ILLEGAL_KEYWORDS.search(code):
         errors.append("illegal Solidity keyword nonpayable (use payable/view/pure or omit it)")
+    if re.search(r"\btload\s*\(", code) and "assembly" not in code:
+        errors.append("tload must be called via assembly or _tload helper")
+    if re.search(r"\btstore\s*\(", code) and "assembly" not in code:
+        errors.append("tstore must be called via assembly or _tstore helper")
 
     # Balance check catches many truncated responses before solc.
     if code.count("{") != code.count("}"):

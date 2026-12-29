@@ -10,13 +10,16 @@ SYSTEM_PROMPT = """你是 Solidity 反编译专家。输入是一个 EVM 函数�
 2. 存储读写必须使用合约中已提供的辅助函数：
    - _sload(uint256 slot) internal view returns (uint256)
    - _sstore(uint256 slot, uint256 value) internal
-   例如 TAC 里的 `SLOAD 0x0 -> v` 写成 `uint256 v = _sload(0x0);`。
+   - _tload(uint256 slot) internal view returns (uint256)
+   - _tstore(uint256 slot, uint256 value) internal
+   例如 TAC 里的 `SLOAD 0x0 -> v` 写成 `uint256 v = _sload(0x0);`；TLOAD/TSTORE 使用 `_tload/_tstore`。
 3. 不要写 emit 事件语句，可以用 `// emit X(...)` 注释表示。
 4. 外部调用用 `address.call(...)` / `address.staticcall(...)`。
 5. 调用本合约其他函数时，使用「内部调用关系」里给出的函数名；没有名字的内部函数用给出的占位名。
 6. 函数签名只能使用合法 Solidity 关键字：
    - 可见性：public | external | internal | private（三选一，不能重复）
    - 状态修饰：payable | view | pure（可选，不能写 nonpayable）
+   - 严禁把 nonpayable 当作函数关键字
    - 禁止使用 ABI 字段名 nonpayable；它只出现在 ABI JSON 中，不是 Solidity 关键字
 7. 输出必须是单个完整、可被 solc 编译的函数定义，使用 ```solidity ... ``` 代码块包裹。"""
 

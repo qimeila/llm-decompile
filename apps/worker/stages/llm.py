@@ -23,11 +23,18 @@ def run_llm(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str, Any]
     gateway = LlmGateway(settings)
     total = len(rows)
     done = 0
+    failed = 0
 
     for i, row in enumerate(rows):
         func_key = row["func_key"]
         prompt = row.get("prompt") or ""
         if not prompt:
+            continue
+        existing = (row.get("source") or "").strip()
+        if existing and not row.get("error") and not validate_function_source(existing):
+            # Checkpoint/resume: keep functions that are already valid.
+            done += 1
+            db.update_stage(task_id, STAGE, 60 + int(20 * (i + 1) / max(1, total)))
             continue
         try:
             resp = gateway.chat([
@@ -45,6 +52,7 @@ def run_llm(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str, Any]
                 validation_errors.append("LLM response truncated (finish_reason=length)")
             validation_errors.extend(validate_function_source(code))
             if validation_errors:
+                failed += 1
                 message_text = "; ".join(validation_errors)[:500]
                 db.save_function_source(
                     task_id, func_key, None, compiled=None, repairs=0, model=model,
@@ -63,13 +71,15 @@ def run_llm(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str, Any]
                 )
                 done += 1
         except Exception as exc:  # noqa: BLE001
+            failed += 1
             db.save_function_source(task_id, func_key, None, error=str(exc)[:500])
             db.add_event(task_id, STAGE, "error", "llm failed %s: %s" % (func_key, exc))
 
         db.update_stage(task_id, STAGE, 60 + int(20 * (i + 1) / max(1, total)))
 
+    db.set_checkpoint(task_id, STAGE, 80)
     db.add_event(task_id, STAGE, "info",
                  "llm: %d/%d functions generated" % (done, total),
-                 {"generated": done, "total": total})
+                 {"generated": done, "failed": failed, "total": total})
     log.info("task %s: llm %d/%d generated", task_id, done, total)
     return {"generated": done, "total": total}

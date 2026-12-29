@@ -132,3 +132,18 @@ def test_affected_keys_converts_utf8_byte_offsets():
     # solc reports UTF-8 byte offset for the nonpayable keyword.
     byte_start = len(source[:source.index("nonpayable")].encode("utf-8"))
     assert affected_keys([{"start": byte_start}], spans, source) == ["a"]
+
+
+def test_aggregate_header_has_tload_tstore_helpers():
+    from apps.worker.stages.aggregate import HEADER
+    assert "function _tload(uint256 slot)" in HEADER
+    assert "function _tstore(uint256 slot, uint256 value)" in HEADER
+    assert "tload(slot)" in HEADER
+    assert "tstore(slot, value)" in HEADER
+
+
+def test_validation_allows_unknown_loads_only_in_assembly_not_function_call():
+    from packages.core.validation import validate_function_source
+    assert validate_function_source(
+        "function f() public { uint256 x = _tload(1); _tstore(1, x); }"
+    ) == []

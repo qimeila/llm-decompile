@@ -29,6 +29,14 @@ contract Decompiled {
     function _sstore(uint256 slot, uint256 value) internal {
         assembly { sstore(slot, value) }
     }
+
+    function _tload(uint256 slot) internal view returns (uint256 value) {
+        assembly { value := tload(slot) }
+    }
+
+    function _tstore(uint256 slot, uint256 value) internal {
+        assembly { tstore(slot, value) }
+    }
 """
 
 FOOTER = "\n}\n"
@@ -193,6 +201,13 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
 
     compiled = bool(compile_res.get("ok"))
     errors = compile_res.get("errors") or []
+    missing_keys = sorted(
+        key for key in sources
+        if any(f.get("func_key") == key for f in functions)
+        and not (sources.get(key) or "").strip()
+    )
+    if missing_keys and not any("missing" in (e.get("message") or "").lower() for e in errors):
+        errors.append({"message": "missing function sources: %s" % ", ".join(missing_keys)})
     db.save_result(
         task_id, code_hash=task.get("code_hash") or "", contract_name=CONTRACT_NAME,
         source=text, abi=compile_res.get("abi"), confidence=None, compiled=compiled,
@@ -206,6 +221,9 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
             "analysis_code_hash": task.get("analysis_code_hash"),
         },
     )
+    # Checkpoint stays at aggregate on a compile failure; a subsequent
+    # attempt will resume here instead of re-running trace/heimdall/gigahorse/llm.
+    db.set_checkpoint(task_id, STAGE, 80)
     db.add_event(task_id, STAGE, "info",
                  "aggregate: compiled=%s functions=%d repairs=%d" % (
                      compiled, sum(1 for v in sources.values() if v), repair_rounds),

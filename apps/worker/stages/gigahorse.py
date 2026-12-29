@@ -52,6 +52,7 @@ def run_gigahorse(db: Database, task: Dict[str, Any], workdir: Path,
     db.replace_functions(task_id, parsed["functions"], replace=replace)
     db.replace_call_edges(task_id, parsed["call_edges"], replace=replace)
     db.replace_signatures(task_id, "gigahorse", parsed["signatures"], replace=replace)
+    db.set_checkpoint(task_id, STAGE, 50)
     db.update_stage(task_id, STAGE, 50)
     db.add_event(task_id, STAGE, "info",
                  "gigahorse: %d functions, %d call edges, %d signatures" % (

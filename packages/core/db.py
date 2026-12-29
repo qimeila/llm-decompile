@@ -144,7 +144,7 @@ class Database:
                     )
                     update public.tasks t
                     set status = 'running',
-                        stage = 'fetch_bytecode',
+                        stage = coalesce(t.checkpoint_stage, 'fetch_bytecode'),
                         progress = 0,
                         started_at = coalesce(t.started_at, now()),
                         locked_at = now(),
@@ -157,6 +157,18 @@ class Database:
                     (worker_id,),
                 )
                 return cur.fetchone()
+
+    def set_checkpoint(self, task_id: str, stage: str, progress: int = 0) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    update public.tasks
+                    set checkpoint_stage = %s, stage = %s, progress = %s, updated_at = now()
+                    where id = %s
+                    """,
+                    (stage, stage, max(0, min(100, int(progress))), task_id),
+                )
 
     def update_stage(self, task_id: str, stage: str, progress: int) -> None:
         with self.connection() as conn:

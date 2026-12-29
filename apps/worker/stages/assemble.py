@@ -53,6 +53,7 @@ def run_assemble(db: Database, task: Dict[str, Any]) -> Dict[str, Any]:
         db.save_function_prompt(task_id, func["func_key"], func.get("selector"),
                                 func.get("name"), prompt)
 
+    db.set_checkpoint(task_id, STAGE, 60)
     db.update_stage(task_id, STAGE, 60)
     db.add_event(task_id, STAGE, "info", "assemble: %d prompts" % len(targets),
                  {"prompts": len(targets)})

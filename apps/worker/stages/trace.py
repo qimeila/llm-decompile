@@ -128,6 +128,7 @@ def run_trace(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str, An
         add_row(h, bn, summary)
 
     db.replace_traces(task_id, rows)
+    db.set_checkpoint(task_id, STAGE, 20)
     db.update_stage(task_id, STAGE, 20)
     db.add_event(task_id, STAGE, "info",
                  "trace: direct_sel=%d internal_parents=%d -> %d traces, %d selectors" % (

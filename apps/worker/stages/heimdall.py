@@ -49,6 +49,7 @@ def run_heimdall(db: Database, task: Dict[str, Any], workdir: Path,
     if abi_path.exists():
         rows = [r for r in parse_abi(abi_path) if r.get("selector")]
     db.replace_signatures(task_id, "heimdall", rows, replace=replace)
+    db.set_checkpoint(task_id, STAGE, 30)
     db.update_stage(task_id, STAGE, 30)
     db.add_event(task_id, STAGE, "info", "heimdall: %d signatures" % len(rows),
                  {"signatures": len(rows)})

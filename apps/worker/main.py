@@ -81,65 +81,102 @@ class Worker:
                 return
 
             # ---- M0: fetch bytecode + proxy resolution ----
-            fetch_result = run_fetch_bytecode(self.db, self.rpc, task)
-            task.update({
-                "code_hash": fetch_result.code_hash,
-                "is_proxy": fetch_result.is_proxy,
-                "proxy_type": fetch_result.proxy_type,
-                "implementation_address": fetch_result.implementation_address,
-                "beacon_address": fetch_result.beacon_address,
-                "proxy_targets": fetch_result.proxy_targets,
-                "analysis_code_hash": fetch_result.analysis_code_hash,
-                "proxy": fetch_result.proxy,
-            })
+            checkpoint = str(task.get("checkpoint_stage") or "fetch_bytecode")
+            fetch_result = None
+            if checkpoint in ("fetch_bytecode", "trace", "heimdall", "gigahorse",
+                              "assemble", "llm", "aggregate", "validate"):
+                fetch_result = run_fetch_bytecode(self.db, self.rpc, task)
+                task.update({
+                    "code_hash": fetch_result.code_hash,
+                    "is_proxy": fetch_result.is_proxy,
+                    "proxy_type": fetch_result.proxy_type,
+                    "implementation_address": fetch_result.implementation_address,
+                    "beacon_address": fetch_result.beacon_address,
+                    "proxy_targets": fetch_result.proxy_targets,
+                    "analysis_code_hash": fetch_result.analysis_code_hash,
+                    "proxy": fetch_result.proxy,
+                })
 
             if self._task_cancelled(task_id):
                 log.info("task %s: cancelled after fetch", task_id)
                 return
 
+            stage_order = ("fetch_bytecode", "trace", "heimdall", "gigahorse",
+                           "assemble", "llm", "aggregate", "validate")
+            checkpoint_index = stage_order.index(checkpoint) if checkpoint in stage_order else 0
+
             # ---- M2: Tenderly trace 关键具体值 ----
-            run_trace(self.db, self.settings, task)
+            if checkpoint_index <= 1:
+                run_trace(self.db, self.settings, task)
 
             if self._task_cancelled(task_id):
                 log.info("task %s: cancelled after trace", task_id)
                 return
 
             # ---- M1: static analysis ----
-            # A normal contract has one self target. A proxy has its resolved
-            # implementation (or all Diamond facets) as analysis targets.
-            targets = fetch_result.analysis_targets
-            base_workdir = task_workdir(task)
-            for index, target in enumerate(targets):
-                if self._task_cancelled(task_id):
-                    log.info("task %s: cancelled during static analysis", task_id)
-                    return
-                target_workdir = (base_workdir / ("target_%d" % index)
-                                  if len(targets) > 1 else base_workdir)
-                bytecode_hex = _hex_body(target.bytecode)
-                key_prefix = "" if len(targets) == 1 else ("%s:" % target.address[2:10])
-                replace = index == 0
-                run_heimdall(self.db, task, target_workdir, bytecode_hex, replace=replace)
-                run_gigahorse(self.db, task, target_workdir, bytecode_hex,
-                              replace=replace, key_prefix=key_prefix)
+            if checkpoint_index <= 3:
+                # A normal contract has one self target. A proxy has its resolved
+                # implementation (or all Diamond facets) as analysis targets.
+                if fetch_result is None:
+                    raise RuntimeError("checkpoint resume missing fetch result")
+                targets = fetch_result.analysis_targets
+                base_workdir = task_workdir(task)
+                for index, target in enumerate(targets):
+                    if self._task_cancelled(task_id):
+                        log.info("task %s: cancelled during static analysis", task_id)
+                        return
+                    target_workdir = (base_workdir / ("target_%d" % index)
+                                      if len(targets) > 1 else base_workdir)
+                    bytecode_hex = _hex_body(target.bytecode)
+                    key_prefix = "" if len(targets) == 1 else ("%s:" % target.address[2:10])
+                    replace = index == 0
+                    run_heimdall(self.db, task, target_workdir, bytecode_hex, replace=replace)
+                    run_gigahorse(self.db, task, target_workdir, bytecode_hex,
+                                  replace=replace, key_prefix=key_prefix)
 
             if self._task_cancelled(task_id):
                 log.info("task %s: cancelled before llm", task_id)
                 return
 
             # ---- M2: prompt -> LLM -> aggregate/compile ----
-            run_assemble(self.db, task)
-            run_llm(self.db, self.settings, task)
+            if checkpoint_index <= 4:
+                run_assemble(self.db, task)
+            if checkpoint_index <= 5:
+                run_llm(self.db, self.settings, task)
             if self._task_cancelled(task_id):
                 log.info("task %s: cancelled after llm", task_id)
                 return
-            run_aggregate(self.db, self.settings, task)
+            aggregate_result = None
+            if checkpoint_index <= 6:
+                aggregate_result = run_aggregate(self.db, self.settings, task)
+                # On compile failure, keep the checkpoint at aggregate so a
+                # later attempt retries aggregate with existing LLM sources.
+                if aggregate_result.get("compiled"):
+                    self.db.set_checkpoint(task_id, "validate", 90)
 
             if self._task_cancelled(task_id):
                 log.info("task %s: cancelled after aggregate", task_id)
                 return
 
+            if aggregate_result is not None and not aggregate_result.get("compiled"):
+                log.warning("task %s: aggregate compiled=False", task_id)
+                if self._task_cancelled(task_id):
+                    return
+                if int(task.get("attempts") or 0) < MAX_ATTEMPTS:
+                    self.db.requeue(task_id, {
+                        "code": "COMPILE_FAILED",
+                        "message": "decompiled source does not compile",
+                    })
+                else:
+                    self.db.mark_failed(task_id, {
+                        "code": "COMPILE_FAILED",
+                        "message": "decompiled source does not compile",
+                    })
+                return
+
             # ---- M3: 语义验证（debug_traceCall + stateOverride） ----
-            run_validate(self.db, self.settings, task)
+            if checkpoint_index <= 7:
+                run_validate(self.db, self.settings, task)
 
             self.db.mark_done(task_id, stage="validate", progress=100)
             self.db.add_event(task_id, "validate", "info", "M3 pipeline complete")
