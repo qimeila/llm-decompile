@@ -8,7 +8,7 @@
 apps/api/          FastAPI: GET /api/v1/contracts/{chain_id}/{address}
 apps/worker/       流水线 Worker（FOR UPDATE SKIP LOCKED 认领任务）
   └── stages/      fetch_bytecode → trace → heimdall → gigahorse → assemble → llm → aggregate → validate
-packages/core/     配置加载、Postgres 访问、Alchemy RPC、keccak
+packages/core/     配置加载、Postgres 访问、Alchemy RPC、keccak、代理检测
 supabase/migrations/  表结构 SQL
 docs/              architecture.md / environment-setup.md
 scripts/           bootstrap-debian13.sh / smoke_m0.py
@@ -64,3 +64,14 @@ curl http://127.0.0.1:8000/healthz
   - 没有任务就创建（queued）；有就返回当前状态/结果
   - 任务 id 确定性：`<chain_id>:<address>`，如 `1:0xc02a...`
 - `GET /healthz` → `{"ok": true, "db": true}`
+
+## 代理合约支持
+
+`fetch_bytecode` 会先解析代理，再对实现合约执行 Heimdall/Gigahorse/LLM：
+
+- EIP-1967 implementation slot
+- EIP-1967 beacon（调用 beacon 的 `implementation()`）
+- EIP-1167 minimal proxy（含 EIP-1167 vanity-address `PUSH1..PUSH20` 优化字节码）
+- EIP-2535 Diamond loupe：`facetAddresses()`、`facetFunctionSelectors(address)`，以及 `facetAddress(bytes4)` 查询
+
+任务结果会返回 `is_proxy`、`proxy_type`、`implementation_address`、`proxy_targets`。

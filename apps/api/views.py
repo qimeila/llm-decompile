@@ -40,6 +40,12 @@ def build_task_response(task: Dict[str, Any],
         "progress": task.get("progress") or 100,
         "code_hash": task.get("code_hash"),
         "bytecode_size": (bytecode or {}).get("size"),
+        "is_proxy": bool(task.get("is_proxy") or (bytecode or {}).get("is_proxy", False)),
+        "proxy_type": task.get("proxy_type") or (bytecode or {}).get("proxy_type"),
+        "implementation_address": (
+            task.get("implementation_address") or (bytecode or {}).get("impl_address")
+        ),
+        "proxy_targets": task.get("proxy_targets") or (bytecode or {}).get("proxy_targets") or [],
         "contract_name": (result or {}).get("contract_name"),
         "source": (result or {}).get("source"),
         "compiled": bool((result or {}).get("compiled", False)),

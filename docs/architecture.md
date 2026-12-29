@@ -114,7 +114,7 @@
 
 - `tasks`：任务 + 队列（id = `'<chain_id>:<address>'`，含 `FOR UPDATE SKIP LOCKED` 认领）
 - `task_events`：阶段日志
-- `bytecodes`：按 `code_hash` 缓存字节码
+- `bytecodes`：按 `code_hash` 缓存字节码，并记录 `is_proxy` / `impl_address` / `proxy_type` / `proxy_targets`
 - **`functions`（M1）**：按函数 TAC + 函数边界（`func_key` / `name` / `selector` / `is_public` / `tac` jsonb / `tac_text`）
 - **`signatures`（M1）**：selector → 签名/参数（`source` = heimdall | gigahorse）
 - **`call_edges`（M1）**：内部调用边（`caller` → `callee`，含 block 偏移）
@@ -161,8 +161,14 @@ WORKER_ID
 - 地址 → `eth_getCode(address, "latest")`
 - 结果 `0x` → `failed: NO_CODE`
 - `code_hash = keccak256(bytecode)`；查 `bytecodes`/`results` 命中可跳过分析
-- 代理检测（可选）：EIP-1167 minimal proxy / EIP-1967 实现槽
+- 代理检测与解析：
+  - EIP-1167 minimal proxy，包含 EIP-1167 vanity-address 优化字节码
+  - EIP-1967 implementation slot
+  - EIP-1967 beacon slot → beacon `implementation()`
+  - EIP-2535 Diamond loupe：`facetAddresses()` / `facetFunctionSelectors(address)`，并提供 `facetAddress(bytes4)` 查询
+- 普通合约分析自身 bytecode；代理合约分析解析出的 implementation；Diamond 分析所有 facet 并按 facet 地址命名空间合并
 - 只存 runtime bytecode（`eth_getCode` 返回的就是 runtime）
+- 代理元数据写入 `tasks.is_proxy/proxy_type/implementation_address/proxy_targets` 与 `bytecodes` 缓存字段
 
 ## 8. 目录结构（拟）
 

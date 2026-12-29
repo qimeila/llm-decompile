@@ -158,6 +158,8 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
             "repair_rounds": repair_rounds,
             "functions": sum(1 for v in sources.values() if v),
             "compile_errors": [e.get("message") for e in errors][:5],
+            "proxy": task.get("proxy"),
+            "analysis_code_hash": task.get("analysis_code_hash"),
         },
     )
     db.add_event(task_id, STAGE, "info",

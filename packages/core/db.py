@@ -160,6 +160,28 @@ class Database:
                     (code_hash, task_id),
                 )
 
+    def set_proxy_info(self, task_id: str, is_proxy: bool, proxy_type: Optional[str] = None,
+                       implementation_address: Optional[str] = None,
+                       proxy_targets: Optional[List[Dict[str, Any]]] = None,
+                       analysis_code_hash: Optional[str] = None) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    update public.tasks
+                    set is_proxy = %s,
+                        proxy_type = %s,
+                        implementation_address = %s,
+                        proxy_targets = %s::jsonb,
+                        analysis_code_hash = %s,
+                        updated_at = now()
+                    where id = %s
+                    """,
+                    (bool(is_proxy), proxy_type, implementation_address,
+                     json.dumps(proxy_targets or [], ensure_ascii=False),
+                     analysis_code_hash, task_id),
+                )
+
     def mark_done(self, task_id: str, stage: Optional[str] = None, progress: int = 100) -> None:
         with self.connection() as conn:
             with conn.cursor() as cur:
@@ -235,16 +257,21 @@ class Database:
 
     # ---------------------------------------------------------------- bytecodes
     def save_bytecode(self, code_hash: str, chain_id: int, address: str, bytecode: str,
-                      size: int, is_proxy: bool = False, impl_address: Optional[str] = None) -> None:
+                      size: int, is_proxy: bool = False, impl_address: Optional[str] = None,
+                      proxy_type: Optional[str] = None,
+                      proxy_targets: Optional[List[Dict[str, Any]]] = None) -> None:
         with self.connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    insert into public.bytecodes (code_hash, chain_id, address, bytecode, size, is_proxy, impl_address)
-                    values (%s, %s, %s, %s, %s, %s, %s)
+                    insert into public.bytecodes
+                        (code_hash, chain_id, address, bytecode, size, is_proxy, impl_address,
+                         proxy_type, proxy_targets)
+                    values (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
                     on conflict (code_hash) do nothing
                     """,
-                    (code_hash, chain_id, address, bytecode, size, is_proxy, impl_address),
+                    (code_hash, chain_id, address, bytecode, size, is_proxy, impl_address,
+                     proxy_type, json.dumps(proxy_targets or [], ensure_ascii=False)),
                 )
 
     def get_bytecode(self, code_hash: str) -> Optional[Dict[str, Any]]:
@@ -254,11 +281,13 @@ class Database:
                 return cur.fetchone()
 
     # ------------------------------------------------------------- M1 analysis
-    def replace_signatures(self, task_id: str, source: str, rows: List[Dict[str, Any]]) -> None:
+    def replace_signatures(self, task_id: str, source: str, rows: List[Dict[str, Any]],
+                           replace: bool = True) -> None:
         with self.connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("delete from public.signatures where task_id = %s and source = %s",
-                            (task_id, source))
+                if replace:
+                    cur.execute("delete from public.signatures where task_id = %s and source = %s",
+                                (task_id, source))
                 for row in rows:
                     if not row.get("selector"):
                         continue
@@ -273,26 +302,34 @@ class Database:
                          json.dumps(row.get("args") or []), source),
                     )
 
-    def replace_functions(self, task_id: str, rows: List[Dict[str, Any]]) -> None:
+    def replace_functions(self, task_id: str, rows: List[Dict[str, Any]],
+                          replace: bool = True) -> None:
         with self.connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("delete from public.functions where task_id = %s", (task_id,))
+                if replace:
+                    cur.execute("delete from public.functions where task_id = %s", (task_id,))
                 for row in rows:
                     cur.execute(
                         """
                         insert into public.functions
                             (task_id, func_key, name, selector, is_public, is_inner, tac, tac_text)
                         values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                        on conflict (task_id, func_key) do update
+                        set name = excluded.name, selector = excluded.selector,
+                            is_public = excluded.is_public, is_inner = excluded.is_inner,
+                            tac = excluded.tac, tac_text = excluded.tac_text
                         """,
                         (task_id, row["func_key"], row.get("name"), row.get("selector"),
                          bool(row.get("is_public")), bool(row.get("is_inner")),
                          json.dumps(row.get("statements") or []), row.get("tac_text")),
                     )
 
-    def replace_call_edges(self, task_id: str, rows: List[Dict[str, Any]]) -> None:
+    def replace_call_edges(self, task_id: str, rows: List[Dict[str, Any]],
+                           replace: bool = True) -> None:
         with self.connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("delete from public.call_edges where task_id = %s", (task_id,))
+                if replace:
+                    cur.execute("delete from public.call_edges where task_id = %s", (task_id,))
                 for row in rows:
                     cur.execute(
                         """

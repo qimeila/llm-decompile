@@ -72,18 +72,35 @@ class Worker:
         log.info("task %s: start (chain=%s address=%s attempt=%s)",
                  task_id, task["chain_id"], task["address"], task.get("attempts"))
         try:
-            # ---- M0: fetch bytecode ----
-            code_hash = run_fetch_bytecode(self.db, self.rpc, task)
-            bc = self.db.get_bytecode(code_hash)
-            bytecode_hex = _hex_body(bc["bytecode"]) if bc else ""
-            workdir = task_workdir(task)
+            # ---- M0: fetch bytecode + proxy resolution ----
+            fetch_result = run_fetch_bytecode(self.db, self.rpc, task)
+            task.update({
+                "code_hash": fetch_result.code_hash,
+                "is_proxy": fetch_result.is_proxy,
+                "proxy_type": fetch_result.proxy_type,
+                "implementation_address": fetch_result.implementation_address,
+                "proxy_targets": fetch_result.proxy_targets,
+                "analysis_code_hash": fetch_result.analysis_code_hash,
+                "proxy": fetch_result.proxy,
+            })
 
             # ---- M2: Tenderly trace 关键具体值 ----
             run_trace(self.db, self.settings, task)
 
             # ---- M1: static analysis ----
-            run_heimdall(self.db, task, workdir, bytecode_hex)
-            run_gigahorse(self.db, task, workdir, bytecode_hex)
+            # A normal contract has one self target. A proxy has its resolved
+            # implementation (or all Diamond facets) as analysis targets.
+            targets = fetch_result.analysis_targets
+            base_workdir = task_workdir(task)
+            for index, target in enumerate(targets):
+                target_workdir = (base_workdir / ("target_%d" % index)
+                                  if len(targets) > 1 else base_workdir)
+                bytecode_hex = _hex_body(target.bytecode)
+                key_prefix = "" if len(targets) == 1 else ("%s:" % target.address[2:10])
+                replace = index == 0
+                run_heimdall(self.db, task, target_workdir, bytecode_hex, replace=replace)
+                run_gigahorse(self.db, task, target_workdir, bytecode_hex,
+                              replace=replace, key_prefix=key_prefix)
 
             # ---- M2: prompt -> LLM -> aggregate/compile ----
             run_assemble(self.db, task)

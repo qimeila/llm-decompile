@@ -17,7 +17,8 @@ TIMEOUT = 900
 
 
 def run_gigahorse(db: Database, task: Dict[str, Any], workdir: Path,
-                  bytecode_hex: str) -> Dict[str, Any]:
+                  bytecode_hex: str, replace: bool = True,
+                  key_prefix: str = "") -> Dict[str, Any]:
     task_id = str(task["id"])
     db.update_stage(task_id, STAGE, 30)
     db.add_event(task_id, STAGE, "info", "running gigahorse (docker)")
@@ -42,9 +43,15 @@ def run_gigahorse(db: Database, task: Dict[str, Any], workdir: Path,
         raise RuntimeError("gigahorse output missing: %s" % out_dir)
 
     parsed = parse_gigahorse(out_dir)
-    db.replace_functions(task_id, parsed["functions"])
-    db.replace_call_edges(task_id, parsed["call_edges"])
-    db.replace_signatures(task_id, "gigahorse", parsed["signatures"])
+    if key_prefix:
+        for func in parsed["functions"]:
+            func["func_key"] = key_prefix + str(func["func_key"])
+        for edge in parsed["call_edges"]:
+            edge["caller"] = key_prefix + str(edge["caller"])
+            edge["callee"] = key_prefix + str(edge["callee"])
+    db.replace_functions(task_id, parsed["functions"], replace=replace)
+    db.replace_call_edges(task_id, parsed["call_edges"], replace=replace)
+    db.replace_signatures(task_id, "gigahorse", parsed["signatures"], replace=replace)
     db.update_stage(task_id, STAGE, 50)
     db.add_event(task_id, STAGE, "info",
                  "gigahorse: %d functions, %d call edges, %d signatures" % (

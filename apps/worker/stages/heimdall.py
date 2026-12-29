@@ -18,7 +18,7 @@ TIMEOUT = 180
 
 
 def run_heimdall(db: Database, task: Dict[str, Any], workdir: Path,
-                 bytecode_hex: str) -> Dict[str, Any]:
+                 bytecode_hex: str, replace: bool = True) -> Dict[str, Any]:
     task_id = str(task["id"])
     db.update_stage(task_id, STAGE, 20)
     db.add_event(task_id, STAGE, "info", "running heimdall decompile")
@@ -48,7 +48,7 @@ def run_heimdall(db: Database, task: Dict[str, Any], workdir: Path,
     rows = []
     if abi_path.exists():
         rows = [r for r in parse_abi(abi_path) if r.get("selector")]
-    db.replace_signatures(task_id, "heimdall", rows)
+    db.replace_signatures(task_id, "heimdall", rows, replace=replace)
     db.update_stage(task_id, STAGE, 30)
     db.add_event(task_id, STAGE, "info", "heimdall: %d signatures" % len(rows),
                  {"signatures": len(rows)})
