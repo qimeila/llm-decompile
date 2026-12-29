@@ -64,6 +64,8 @@ class Settings:
     llm_api_key: str = ""
     llm_model: str = ""
     llm_efficiency: str = ""
+    llm_timeout: float = 300.0
+    llm_retries: int = 3
     solid_rpc_url: str = ""
 
     def alchemy_rpc_url(self, chain_id: int) -> str:
@@ -129,6 +131,8 @@ def load_settings(root: Optional[Path] = None) -> Settings:
     llm_key = os.environ.get("LLM_GATEWAY_API_KEY") or lg.get("apikey", "")
     llm_model = os.environ.get("LLM_MODEL") or lg.get("model", "")
     llm_eff = os.environ.get("LLM_EFFICIENCY") or lg.get("efficiency", "")
+    llm_timeout = float(os.environ.get("LLM_TIMEOUT_SECONDS") or lg.get("timeout", "300"))
+    llm_retries = int(os.environ.get("LLM_RETRIES") or lg.get("retries", "3"))
     sr = _read_kv(root / "solidrpc.ini")
     solid_rpc_url = os.environ.get("SOLID_RPC_URL") or sr.get("RPC_URL", "")
 
@@ -145,5 +149,7 @@ def load_settings(root: Optional[Path] = None) -> Settings:
         llm_api_key=llm_key,
         llm_model=llm_model,
         llm_efficiency=llm_eff,
+        llm_timeout=llm_timeout,
+        llm_retries=llm_retries,
         solid_rpc_url=solid_rpc_url,
     )

@@ -55,6 +55,8 @@ curl http://127.0.0.1:8000/healthz
 | `ALCHEMY_API_KEY` | Alchemy key（也可放 `alchemy.ini` 的 `apikey=`） |
 | `API_KEY` | 可选，设置后 API 要求 `X-API-Key` |
 | `WORKER_POLL_INTERVAL` | 默认 2s |
+| `LLM_TIMEOUT_SECONDS` | LLM gateway 单次请求超时，默认 300s（5min） |
+| `LLM_RETRIES` | LLM gateway 失败重试次数，默认 3 |
 
 ## API
 

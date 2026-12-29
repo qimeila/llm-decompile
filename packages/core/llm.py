@@ -12,13 +12,20 @@ class LlmError(RuntimeError):
 
 
 class LlmGateway:
-    def __init__(self, settings: Any, timeout: float = 180.0, retries: int = 3):
+    def __init__(self, settings: Any, timeout: float | None = None,
+                 retries: int | None = None):
         self.base = (getattr(settings, "llm_url", "") or "").rstrip("/")
         self.api_key = getattr(settings, "llm_api_key", "") or ""
         self.model = getattr(settings, "llm_model", "") or ""
         self.efficiency = getattr(settings, "llm_efficiency", "") or ""
-        self.timeout = timeout
-        self.retries = retries
+        configured_timeout = getattr(settings, "llm_timeout", None)
+        configured_retries = getattr(settings, "llm_retries", None)
+        self.timeout = float(timeout if timeout is not None
+                             else configured_timeout if configured_timeout is not None
+                             else 300.0)
+        self.retries = int(retries if retries is not None
+                           else configured_retries if configured_retries is not None
+                           else 3)
 
     def chat(self, messages: List[Dict[str, str]], max_tokens: int = 4096,
              temperature: float = 0.2) -> Dict[str, Any]:
