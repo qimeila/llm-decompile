@@ -30,6 +30,9 @@ def build_task_response(task: Dict[str, Any],
         return body
 
     # done
+    artifacts = (result or {}).get("artifacts") or {}
+    if not isinstance(artifacts, dict):
+        artifacts = {}
     confidence = None
     if result and result.get("confidence") is not None:
         confidence = float(result["confidence"])
@@ -45,7 +48,9 @@ def build_task_response(task: Dict[str, Any],
         "implementation_address": (
             task.get("implementation_address") or (bytecode or {}).get("impl_address")
         ),
+        "beacon_address": task.get("beacon_address") or (bytecode or {}).get("beacon_address"),
         "proxy_targets": task.get("proxy_targets") or (bytecode or {}).get("proxy_targets") or [],
+        "proxy_source": artifacts.get("proxy_source"),
         "contract_name": (result or {}).get("contract_name"),
         "source": (result or {}).get("source"),
         "compiled": bool((result or {}).get("compiled", False)),

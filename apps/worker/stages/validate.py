@@ -4,8 +4,10 @@
   - 实际链上结果：debug_traceTransaction（callTracer withLog + prestateTracer diffMode）
   - 同状态控制：debug_traceCall(tx, block-1)（原字节码）
     · 若「控制 != 实际」→ 这笔 tx 对 block-1 状态敏感 → 跳过（inconclusive），不参与判定/修复
-  - 候选：debug_traceCall(tx, block-1) + stateOverrides(code=反编译合约)
-  - 对比 候选 vs 控制：error/revert、返回值、storage diff
+  - 候选：debug_traceCall(tx, block-1) + stateOverrides(code=反编译实现/facet)
+    · 普通合约覆盖自身地址；代理合约覆盖 implementation/facet 地址，
+      保留 proxy 原始 runtime，使 proxy -> delegatecall -> implementation 的 trace 结构一致
+  - 对比 候选 vs 控制：error/revert、返回值、storage diff（storage 仍比较 proxy 地址）
   - 不一致 → diff 回传 LLM 修 entry 函数 + 直接 callee → 重新聚合编译 → 再验证（最多 MAX_VALIDATE_ROUNDS 轮）
 """
 from __future__ import annotations
@@ -13,7 +15,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
-from apps.worker.stages.aggregate import run_aggregate
+from apps.worker.stages.aggregate import CONTRACT_NAME, run_aggregate
 from packages.core.db import Database
 from packages.core.llm import LlmGateway, extract_code
 from packages.core.prompts import SYSTEM_PROMPT
@@ -138,6 +140,44 @@ def _repair_failed(db: Database, gateway: LlmGateway, task_id: str,
     return changed
 
 
+def state_override_targets(task: Dict[str, Any]) -> List[str]:
+    """Return code-override addresses used for candidate replay.
+
+    For a normal contract this is the contract address.  For a proxy we keep
+    the original proxy runtime and replace only implementation/facet code,
+    preserving the original delegatecall trace shape.
+    """
+    address = str(task.get("address") or "").lower()
+    if not task.get("is_proxy"):
+        return [address] if address else []
+
+    proxy_type = str(task.get("proxy_type") or "").lower()
+    targets: List[str] = []
+    if proxy_type == "eip2535":
+        for target in task.get("proxy_targets") or []:
+            if isinstance(target, dict):
+                addr = target.get("address")
+            else:
+                addr = target
+            if addr:
+                targets.append(str(addr).lower())
+    else:
+        implementation = task.get("implementation_address")
+        if implementation:
+            targets.append(str(implementation).lower())
+        else:
+            for target in task.get("proxy_targets") or []:
+                if isinstance(target, dict):
+                    addr = target.get("address")
+                else:
+                    addr = target
+                if addr:
+                    targets.append(str(addr).lower())
+
+    targets = list(dict.fromkeys(t for t in targets if t))
+    return targets or ([address] if address else [])
+
+
 def _same_result(a: Dict[str, Any], b: Dict[str, Any], contract: str,
                  a_pre: Any, b_pre: Any) -> bool:
     """控制组(traceCall@N-1) 与 实际(debug_traceTransaction) 是否一致。"""
@@ -171,6 +211,7 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
     alchemy = AlchemyClient(settings)
     gateway = LlmGateway(settings)
     contract = task["address"].lower()
+    override_targets = state_override_targets(task)
     url = settings.solid_rpc_url
 
     actual_cache: Dict[str, Tuple[Any, Any]] = {}
@@ -245,10 +286,13 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
     final: Dict[str, Any] = {}
     for round_idx in range(MAX_VALIDATE_ROUNDS + 1):
         result = db.get_result(task_id)
-        compiled = compile_source(result["source"])
+        compiled = compile_source(result["source"], contract_name=CONTRACT_NAME)
         if not compiled.get("ok") or not compiled.get("deployed_bytecode"):
             raise RuntimeError("decompiled source does not compile")
-        override = {contract: {"code": "0x" + compiled["deployed_bytecode"]}}
+        override = {
+            target: {"code": "0x" + compiled["deployed_bytecode"]}
+            for target in override_targets
+        }
 
         runs: List[Dict[str, Any]] = []
         for item in prepared:
@@ -308,6 +352,8 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
         validation = {
             "passed": passed_n, "total": total, "confidence": confidence,
             "round": round_idx, "skipped": len(runs) - total,
+            "override_targets": override_targets,
+            "storage_contract": contract,
             "runs": [{k: r.get(k) for k in ("tx_hash", "selector", "passed", "skipped",
                                             "error_match", "output_match", "storage_match",
                                             "logs_match")} for r in runs],

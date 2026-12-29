@@ -162,6 +162,7 @@ class Database:
 
     def set_proxy_info(self, task_id: str, is_proxy: bool, proxy_type: Optional[str] = None,
                        implementation_address: Optional[str] = None,
+                       beacon_address: Optional[str] = None,
                        proxy_targets: Optional[List[Dict[str, Any]]] = None,
                        analysis_code_hash: Optional[str] = None) -> None:
         with self.connection() as conn:
@@ -172,12 +173,13 @@ class Database:
                     set is_proxy = %s,
                         proxy_type = %s,
                         implementation_address = %s,
+                        beacon_address = %s,
                         proxy_targets = %s::jsonb,
                         analysis_code_hash = %s,
                         updated_at = now()
                     where id = %s
                     """,
-                    (bool(is_proxy), proxy_type, implementation_address,
+                    (bool(is_proxy), proxy_type, implementation_address, beacon_address,
                      json.dumps(proxy_targets or [], ensure_ascii=False),
                      analysis_code_hash, task_id),
                 )
@@ -258,6 +260,7 @@ class Database:
     # ---------------------------------------------------------------- bytecodes
     def save_bytecode(self, code_hash: str, chain_id: int, address: str, bytecode: str,
                       size: int, is_proxy: bool = False, impl_address: Optional[str] = None,
+                      beacon_address: Optional[str] = None,
                       proxy_type: Optional[str] = None,
                       proxy_targets: Optional[List[Dict[str, Any]]] = None) -> None:
         with self.connection() as conn:
@@ -266,12 +269,13 @@ class Database:
                     """
                     insert into public.bytecodes
                         (code_hash, chain_id, address, bytecode, size, is_proxy, impl_address,
-                         proxy_type, proxy_targets)
-                    values (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                         beacon_address, proxy_type, proxy_targets)
+                    values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
                     on conflict (code_hash) do nothing
                     """,
                     (code_hash, chain_id, address, bytecode, size, is_proxy, impl_address,
-                     proxy_type, json.dumps(proxy_targets or [], ensure_ascii=False)),
+                     beacon_address, proxy_type,
+                     json.dumps(proxy_targets or [], ensure_ascii=False)),
                 )
 
     def get_bytecode(self, code_hash: str) -> Optional[Dict[str, Any]]:

@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Tuple
 from packages.core.db import Database
 from packages.core.llm import LlmGateway, extract_code
 from packages.core.prompts import SYSTEM_PROMPT, function_label
+from packages.core.proxy import render_proxy_source
 from packages.core.solc import compile_source
 
 log = logging.getLogger("llm-decompile.worker.aggregate")
@@ -51,7 +52,8 @@ def collect_signatures(sources: Dict[str, str]) -> List[str]:
 
 
 def build_contract(functions: List[Dict[str, Any]],
-                   sources: Dict[str, str]) -> Tuple[str, Dict[str, Tuple[int, int]]]:
+                   sources: Dict[str, str],
+                   proxy_source: str = "") -> Tuple[str, Dict[str, Tuple[int, int]]]:
     """拼完整合约源码；返回 (text, {func_key: (start_offset, end_offset)})。"""
     parts: List[str] = [HEADER]
     pos = len(HEADER)
@@ -69,6 +71,8 @@ def build_contract(functions: List[Dict[str, Any]],
         pos += len(title) + len(body)
         spans[key] = (start, pos)
     parts.append(FOOTER)
+    if proxy_source.strip():
+        parts.append("\n" + proxy_source.strip() + "\n")
     return "".join(parts), spans
 
 
@@ -96,6 +100,17 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
     rows = db.get_function_results(task_id)
     by_key = {r["func_key"]: r for r in rows}
     sources = {k: (r.get("source") or "") for k, r in by_key.items()}
+    proxy_info = task.get("proxy") or {}
+    if not proxy_info and task.get("is_proxy"):
+        proxy_info = {
+            "is_proxy": True,
+            "proxy_type": task.get("proxy_type"),
+            "implementation_address": task.get("implementation_address"),
+            "beacon_address": task.get("beacon_address"),
+            "resolved_targets": task.get("proxy_targets") or [],
+            "facets": task.get("proxy_targets") or [],
+        }
+    proxy_source = render_proxy_source(proxy_info) if proxy_info.get("is_proxy") else ""
 
     gateway = LlmGateway(settings)
     text = ""
@@ -103,8 +118,8 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
     repair_rounds = 0
 
     for attempt in range(MAX_REPAIR_ROUNDS + 1):
-        text, spans = build_contract(functions, sources)
-        compile_res = compile_source(text)
+        text, spans = build_contract(functions, sources, proxy_source=proxy_source)
+        compile_res = compile_source(text, contract_name=CONTRACT_NAME)
         if compile_res.get("ok"):
             break
         if attempt >= MAX_REPAIR_ROUNDS:
@@ -159,6 +174,7 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
             "functions": sum(1 for v in sources.values() if v),
             "compile_errors": [e.get("message") for e in errors][:5],
             "proxy": task.get("proxy"),
+            "proxy_source": proxy_source,
             "analysis_code_hash": task.get("analysis_code_hash"),
         },
     )

@@ -9,7 +9,7 @@ SOLC_BIN = "solc"  # solc-select shim（/usr/local/bin/solc）
 
 
 def compile_source(source: str, filename: str = "Decompiled.sol",
-                   timeout: int = 180) -> Dict[str, Any]:
+                   timeout: int = 180, contract_name: Optional[str] = None) -> Dict[str, Any]:
     """编译 Solidity 源码，返回 {ok, errors, abi, bytecode}。"""
     payload = {
         "language": "Solidity",
@@ -51,14 +51,21 @@ def compile_source(source: str, filename: str = "Decompiled.sol",
     abi: Optional[Any] = None
     bytecode: Optional[str] = None
     deployed: Optional[str] = None
+    selected = contract_name is None
     for _fname, contracts in (out.get("contracts") or {}).items():
-        for _cname, c in contracts.items():
+        for cname, c in contracts.items():
+            if contract_name is not None and cname != contract_name:
+                continue
             abi = c.get("abi")
             evm = c.get("evm") or {}
             bytecode = (evm.get("bytecode") or {}).get("object")
             deployed = (evm.get("deployedBytecode") or {}).get("object")
+            selected = True
             break
-        break
+        if selected:
+            break
+    if contract_name is not None and not selected:
+        errors.append({"message": "contract %s not found in solc output" % contract_name})
 
     return {"ok": not errors, "errors": errors, "abi": abi,
             "bytecode": bytecode, "deployed_bytecode": deployed}

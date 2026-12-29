@@ -85,11 +85,13 @@ class FakeDb:
     def save_bytecode(self, code_hash: str, chain_id: int, address: str,
                       bytecode: str, size: int, is_proxy: bool = False,
                       impl_address: Optional[str] = None,
+                      beacon_address: Optional[str] = None,
                       proxy_type: Optional[str] = None,
                       proxy_targets: Optional[List[Dict[str, Any]]] = None) -> None:
         self.bytecodes[code_hash] = {
             "address": address, "size": size, "is_proxy": is_proxy,
-            "impl_address": impl_address, "proxy_type": proxy_type,
+            "impl_address": impl_address, "beacon_address": beacon_address,
+            "proxy_type": proxy_type,
             "proxy_targets": proxy_targets or [],
         }
 
@@ -98,12 +100,14 @@ class FakeDb:
 
     def set_proxy_info(self, task_id: str, is_proxy: bool, proxy_type: Optional[str] = None,
                        implementation_address: Optional[str] = None,
+                       beacon_address: Optional[str] = None,
                        proxy_targets: Optional[List[Dict[str, Any]]] = None,
                        analysis_code_hash: Optional[str] = None) -> None:
         self.proxy_info.update({
             "is_proxy": is_proxy,
             "proxy_type": proxy_type,
             "implementation_address": implementation_address,
+            "beacon_address": beacon_address,
             "proxy_targets": proxy_targets or [],
             "analysis_code_hash": analysis_code_hash,
         })
@@ -220,8 +224,90 @@ def test_build_task_response_includes_proxy_metadata():
             "role": "implementation",
         }],
     }
-    body = build_task_response(task, {"source": "contract X {}", "compiled": True}, None)
+    body = build_task_response(
+        task,
+        {"source": "contract X {}", "compiled": True,
+         "artifacts": {"proxy_source": "contract DecompiledProxy {}"}},
+        None,
+    )
     assert body["is_proxy"] is True
     assert body["proxy_type"] == "eip1967"
     assert body["implementation_address"].startswith("0xbbbb")
     assert body["proxy_targets"][0]["role"] == "implementation"
+    assert body["proxy_source"] == "contract DecompiledProxy {}"
+
+
+def test_checksum_and_render_proxy_sources():
+    from packages.core.proxy import render_proxy_source, to_checksum_address
+
+    assert to_checksum_address("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed") == \
+        "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+    impl = "0x5d4aa78b08bc7c530e21bf7447988b1be7991322"
+    source = render_proxy_source({
+        "is_proxy": True, "proxy_type": "eip1967", "implementation_address": impl,
+    })
+    assert "contract DecompiledProxy" in source
+    assert "0x5D4Aa78B08Bc7C530e21bf7447988b1Be7991322" in source
+    assert "delegatecall" in source
+
+    beacon_source = render_proxy_source({
+        "is_proxy": True, "proxy_type": "eip1967-beacon",
+        "beacon_address": "0x1111111111111111111111111111111111111111",
+    })
+    assert "interface IDecompiledBeacon" in beacon_source
+    assert "implementation()" in beacon_source
+
+    diamond_source = render_proxy_source({
+        "is_proxy": True, "proxy_type": "eip2535",
+        "resolved_targets": [
+            {"address": "0x2222222222222222222222222222222222222222",
+             "selectors": ["0xaaaaaaaa"]},
+            {"address": "0x3333333333333333333333333333333333333333",
+             "selectors": ["0xbbbbbbbb"]},
+        ],
+    })
+    assert "contract DecompiledProxy" in diamond_source
+    assert "selector == 0xaaaaaaaa" in diamond_source
+    assert "selector == 0xbbbbbbbb" in diamond_source
+
+
+def test_state_override_targets_use_implementation_and_facets():
+    from apps.worker.stages.validate import state_override_targets
+
+    normal = {"address": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    assert state_override_targets(normal) == [normal["address"]]
+
+    impl = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    proxy = {
+        "address": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "is_proxy": True,
+        "proxy_type": "eip1967",
+        "implementation_address": impl,
+    }
+    assert state_override_targets(proxy) == [impl]
+
+    facets = [
+        {"address": "0xcccccccccccccccccccccccccccccccccccccccc"},
+        {"address": "0xdddddddddddddddddddddddddddddddddddddddd"},
+    ]
+    diamond = {
+        "address": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "is_proxy": True,
+        "proxy_type": "eip2535",
+        "proxy_targets": facets,
+    }
+    assert state_override_targets(diamond) == [f["address"] for f in facets]
+
+
+def test_aggregate_appends_deterministic_proxy_source():
+    from apps.worker.stages.aggregate import build_contract
+
+    text, spans = build_contract(
+        [{"func_key": "0x1", "name": "set(uint256)"}],
+        {"0x1": "function set(uint256 x) public { _sstore(0, x); }"},
+        proxy_source="// Fixed source template for eip1967 proxy.\ncontract DecompiledProxy {}",
+    )
+    assert "contract Decompiled {" in text
+    assert "contract DecompiledProxy {}" in text
+    assert text.index("contract Decompiled {") < text.index("contract DecompiledProxy {}")
+    assert "0x1" in spans

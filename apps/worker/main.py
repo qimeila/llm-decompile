@@ -79,6 +79,7 @@ class Worker:
                 "is_proxy": fetch_result.is_proxy,
                 "proxy_type": fetch_result.proxy_type,
                 "implementation_address": fetch_result.implementation_address,
+                "beacon_address": fetch_result.beacon_address,
                 "proxy_targets": fetch_result.proxy_targets,
                 "analysis_code_hash": fetch_result.analysis_code_hash,
                 "proxy": fetch_result.proxy,

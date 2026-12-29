@@ -168,7 +168,8 @@ WORKER_ID
   - EIP-2535 Diamond loupe：`facetAddresses()` / `facetFunctionSelectors(address)`，并提供 `facetAddress(bytes4)` 查询
 - 普通合约分析自身 bytecode；代理合约分析解析出的 implementation；Diamond 分析所有 facet 并按 facet 地址命名空间合并
 - 只存 runtime bytecode（`eth_getCode` 返回的就是 runtime）
-- 代理元数据写入 `tasks.is_proxy/proxy_type/implementation_address/proxy_targets` 与 `bytecodes` 缓存字段
+- 代理元数据写入 `tasks.is_proxy/proxy_type/implementation_address/beacon_address/proxy_targets` 与 `bytecodes` 缓存字段
+- 代理源码不再由 LLM 生成：聚合阶段直接生成固定 `DecompiledProxy` 模板（EIP-1967/EIP-1967 beacon/EIP-1167/EIP-2535），实现源码仍由 LLM 生成并放在 `Decompiled` 合约中
 
 ## 8. 目录结构（拟）
 
@@ -232,6 +233,8 @@ debug_traceCall(
 
 - 一次 RPC 调用：替换目标地址 code → 模拟该笔历史交易 → 拿 trace
   （`prestateTracer(diffMode)` 给 storage diff；`callTracer` 给调用树 + logs）。
+- 代理合约的 `stateOverrides` 放在 **implementation / facet 地址**，proxy 原始 runtime 保持不变；
+  这样 `proxy -> delegatecall -> implementation/facet` 的 trace 结构与原链一致，storage diff 仍比较 proxy 地址。
 - 基线：该 tx 的链上真实 `debug_traceTransaction` 结果（或原字节码 + stateOverride 的 `debug_traceCall`）。
 - 只做**单笔交易**对比，不做多笔序列回放。
 - 前提：archive RPC 的 `debug_traceCall` 支持 `stateOverrides`（购买节点时确认）。

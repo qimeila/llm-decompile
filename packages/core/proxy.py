@@ -68,6 +68,20 @@ def normalize_address(value: str) -> str:
     return value
 
 
+def to_checksum_address(value: str) -> str:
+    """Return an EIP-55 checksummed address for Solidity source literals."""
+    address = normalize_address(value)[2:]
+    from packages.core.keccak import keccak256
+    digest = keccak256(address.encode("ascii")).hex()
+    out = []
+    for i, ch in enumerate(address):
+        if ch.isalpha() and int(digest[i], 16) >= 8:
+            out.append(ch.upper())
+        else:
+            out.append(ch)
+    return "0x" + "".join(out)
+
+
 def normalize_selector(value: str) -> str:
     value = (value or "").strip().lower()
     if value.startswith("0x") and len(value) < 10:
@@ -421,3 +435,122 @@ def resolved_targets(info: ProxyInfo, original_address: str) -> List[Dict[str, A
     if info.targets:
         return list(info.targets)
     return [_target(original_address, "self")]
+
+
+def _proxy_fallback_body(implementation_expr: str, indent: str = "        ") -> str:
+    return (
+        f"{indent}(bool ok, bytes memory ret) = {implementation_expr}.delegatecall(msg.data);\n"
+        f"{indent}assembly {{\n"
+        f"{indent}    switch ok\n"
+        f"{indent}    case 0 {{ revert(add(ret, 0x20), mload(ret)) }}\n"
+        f"{indent}    default {{ return(add(ret, 0x20), mload(ret)) }}\n"
+        f"{indent}}}\n"
+    )
+
+
+def _render_single_impl_proxy(contract_name: str, proxy_type: str,
+                              implementation_address: str) -> str:
+    implementation_address = to_checksum_address(implementation_address)
+    return f"""// Fixed source template for {proxy_type} proxy.
+contract {contract_name} {{
+    address private constant _IMPLEMENTATION = {implementation_address};
+
+    fallback() external payable {{
+{_proxy_fallback_body("_IMPLEMENTATION")}    }}
+}}
+"""
+
+
+def _render_beacon_proxy(contract_name: str, beacon_address: str) -> str:
+    beacon_address = to_checksum_address(beacon_address)
+    return f"""// Fixed source template for EIP-1967 beacon proxy.
+interface IDecompiledBeacon {{
+    function implementation() external view returns (address);
+}}
+
+contract {contract_name} {{
+    address private constant _BEACON = {beacon_address};
+
+    fallback() external payable {{
+        address implementation = IDecompiledBeacon(_BEACON).implementation();
+        (bool ok, bytes memory ret) = implementation.delegatecall(msg.data);
+        assembly {{
+            switch ok
+            case 0 {{ revert(add(ret, 0x20), mload(ret)) }}
+            default {{ return(add(ret, 0x20), mload(ret)) }}
+        }}
+    }}
+}}
+"""
+
+
+def _render_diamond_proxy(contract_name: str, facets: Sequence[Dict[str, Any]]) -> str:
+    lines: List[str] = [
+        "// Fixed source template for EIP-2535 Diamond proxy.",
+        "contract %s {" % contract_name,
+        "    fallback() external payable {",
+        "        address facet;",
+        "        bytes4 selector = msg.sig;",
+    ]
+    has_branch = False
+    for facet in facets:
+        if not isinstance(facet, dict):
+            continue
+        try:
+            address = to_checksum_address(str(facet.get("address") or ""))
+        except ValueError:
+            continue
+        selectors: List[str] = []
+        for selector in facet.get("selectors") or []:
+            try:
+                selectors.append(normalize_selector(str(selector)))
+            except ValueError:
+                continue
+        if not selectors:
+            lines.append("        // facet %s has no selectors from loupe" % address)
+            continue
+        cond = " || ".join("selector == %s" % selector for selector in selectors)
+        lines.append("        if (%s) {" % cond)
+        lines.append("            facet = %s;" % address)
+        lines.append("        }")
+        has_branch = True
+    if not has_branch:
+        lines.append("        // no facet selector mapping was available")
+    lines.extend([
+        '        require(facet != address(0), "facet not found");',
+        "        (bool ok, bytes memory ret) = facet.delegatecall(msg.data);",
+        "        assembly {",
+        "            switch ok",
+        "            case 0 { revert(add(ret, 0x20), mload(ret)) }",
+        "            default { return(add(ret, 0x20), mload(ret)) }",
+        "        }",
+        "    }",
+        "}",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+def render_proxy_source(proxy_info: Optional[Dict[str, Any]],
+                        contract_name: str = "DecompiledProxy") -> str:
+    """Render a deterministic Solidity proxy source template.
+
+    The generated proxy is a readability artifact; candidate validation still
+    uses the decompiled implementation/facet runtime, not this template.
+    """
+    if not proxy_info or not proxy_info.get("is_proxy"):
+        return ""
+    proxy_type = str(proxy_info.get("proxy_type") or "").lower()
+    if proxy_type in ("eip1167", "eip1167-vanity", "eip1967"):
+        implementation = proxy_info.get("implementation_address")
+        if not implementation:
+            return ""
+        return _render_single_impl_proxy(contract_name, proxy_type, str(implementation))
+    if proxy_type == "eip1967-beacon":
+        beacon = proxy_info.get("beacon_address")
+        if not beacon:
+            return ""
+        return _render_beacon_proxy(contract_name, str(beacon))
+    if proxy_type == "eip2535":
+        facets = proxy_info.get("resolved_targets") or proxy_info.get("facets") or []
+        return _render_diamond_proxy(contract_name, facets)
+    return ""

@@ -45,6 +45,7 @@ class FetchResult:
     is_proxy: bool
     proxy_type: Optional[str]
     implementation_address: Optional[str]
+    beacon_address: Optional[str]
     proxy_targets: List[Dict[str, Any]]
     analysis_targets: List[AnalysisTarget]
     proxy: Dict[str, Any]
@@ -116,12 +117,13 @@ def run_fetch_bytecode(db: Database, rpc: AlchemyClient, task: Dict[str, Any]) -
             db.save_bytecode(
                 code_hash, chain_id, address, code, size,
                 is_proxy=True, impl_address=info.implementation_address,
+                beacon_address=info.beacon_address,
                 proxy_type=info.proxy_type, proxy_targets=resolved_targets,
             )
             db.set_code_hash(task_id, code_hash)
             db.set_proxy_info(
                 task_id, True, info.proxy_type, info.implementation_address,
-                resolved_targets, None,
+                info.beacon_address, resolved_targets, None,
             )
             raise ProxyResolutionError(
                 "proxy detected (%s) but no implementation/facet bytecode was resolved: %s"
@@ -141,6 +143,7 @@ def run_fetch_bytecode(db: Database, rpc: AlchemyClient, task: Dict[str, Any]) -
         code_hash, chain_id, address, code, size,
         is_proxy=info.is_proxy,
         impl_address=info.implementation_address,
+        beacon_address=info.beacon_address,
         proxy_type=info.proxy_type,
         proxy_targets=resolved_targets,
     )
@@ -150,6 +153,7 @@ def run_fetch_bytecode(db: Database, rpc: AlchemyClient, task: Dict[str, Any]) -
         is_proxy=info.is_proxy,
         proxy_type=info.proxy_type,
         implementation_address=info.implementation_address,
+        beacon_address=info.beacon_address,
         proxy_targets=resolved_targets,
         analysis_code_hash=(analysis_targets[0].code_hash if len(analysis_targets) == 1 else None),
     )
@@ -168,6 +172,7 @@ def run_fetch_bytecode(db: Database, rpc: AlchemyClient, task: Dict[str, Any]) -
         is_proxy=info.is_proxy,
         proxy_type=info.proxy_type,
         implementation_address=info.implementation_address,
+        beacon_address=info.beacon_address,
         proxy_targets=resolved_targets,
         analysis_targets=analysis_targets,
         proxy=proxy_payload,

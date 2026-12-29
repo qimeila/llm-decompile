@@ -74,4 +74,7 @@ curl http://127.0.0.1:8000/healthz
 - EIP-1167 minimal proxy（含 EIP-1167 vanity-address `PUSH1..PUSH20` 优化字节码）
 - EIP-2535 Diamond loupe：`facetAddresses()`、`facetFunctionSelectors(address)`，以及 `facetAddress(bytes4)` 查询
 
-任务结果会返回 `is_proxy`、`proxy_type`、`implementation_address`、`proxy_targets`。
+代理本身会生成固定的 `DecompiledProxy` Solidity 模板；实现/facet 仍由 LLM 反编译为 `Decompiled`。
+验证时只把候选 implementation/facet runtime 覆盖到实现地址，保留 proxy 原始 runtime，使 delegatecall trace 保持一致。
+
+任务结果会返回 `is_proxy`、`proxy_type`、`implementation_address`、`beacon_address`、`proxy_targets`、`proxy_source`。
