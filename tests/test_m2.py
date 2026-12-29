@@ -106,3 +106,29 @@ def test_collect_signatures():
     })
     assert "foo(uint256 a, address b)" in sigs
     assert "bar()" in sigs
+
+
+def test_validation_rejects_nonpayable_and_empty():
+    from packages.core.validation import validate_function_source
+
+    assert validate_function_source("") == ["empty source"]
+    errs = validate_function_source(
+        "function f() public nonpayable returns (uint256) { return 1; }"
+    )
+    assert any("nonpayable" in e for e in errs)
+    assert validate_function_source(
+        "function f() public view returns (uint256) { return 1; }"
+    ) == []
+
+
+def test_affected_keys_converts_utf8_byte_offsets():
+    from apps.worker.stages.aggregate import affected_keys
+
+    source = "// 中文注释\nfunction a() public nonpayable {}\n// 中文\nfunction b() public {}"
+    a_start = source.index("function a")
+    b_start = source.index("function b")
+    spans = {"a": (a_start, source.index("function b") - 1),
+             "b": (b_start, len(source))}
+    # solc reports UTF-8 byte offset for the nonpayable keyword.
+    byte_start = len(source[:source.index("nonpayable")].encode("utf-8"))
+    assert affected_keys([{"start": byte_start}], spans, source) == ["a"]

@@ -10,6 +10,7 @@ from packages.core.llm import LlmGateway, extract_code
 from packages.core.prompts import SYSTEM_PROMPT, function_label
 from packages.core.proxy import render_proxy_source
 from packages.core.solc import compile_source
+from packages.core.validation import validate_function_source
 
 log = logging.getLogger("llm-decompile.worker.aggregate")
 
@@ -76,16 +77,37 @@ def build_contract(functions: List[Dict[str, Any]],
     return "".join(parts), spans
 
 
+def build_with_proxy(functions: List[Dict[str, Any]],
+                     sources: Dict[str, str],
+                     proxy_source: str) -> Tuple[str, Dict[str, Tuple[int, int]]]:
+    """Backward-compatible wrapper used by repair/rollback logic."""
+    return build_contract(functions, sources, proxy_source=proxy_source)
+
+
+def _byte_to_char_offset(source: str, byte_offset: int) -> int:
+    """Convert solc byte offset (UTF-8) into Python character offset."""
+    raw = source.encode("utf-8")
+    offset = max(0, min(int(byte_offset), len(raw)))
+    return len(raw[:offset].decode("utf-8", errors="ignore"))
+
+
 def affected_keys(errors: List[Dict[str, Any]],
-                  spans: Dict[str, Tuple[int, int]]) -> List[str]:
-    """把 solc 报错的 sourceLocation.start 映射到函数。"""
+                  spans: Dict[str, Tuple[int, int]],
+                  source: str = "") -> List[str]:
+    """Map solc sourceLocation offsets to generated function keys.
+
+    solc reports UTF-8 byte offsets while Python string offsets are Unicode
+    character offsets. Chinese comments in generated code make these differ;
+    converting before span lookup avoids repairing the wrong function.
+    """
     keys = set()
     for err in errors:
         start = err.get("start")
         if start is None:
             continue
+        char_start = _byte_to_char_offset(source, int(start)) if source else int(start)
         for key, (a, b) in spans.items():
-            if a <= start <= b:
+            if a <= char_start <= b:
                 keys.add(key)
                 break
     return sorted(keys)
@@ -126,7 +148,7 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
             break
 
         errors = compile_res.get("errors") or []
-        bad = affected_keys(errors, spans)
+        bad = affected_keys(errors, spans, text)
         if not bad:
             db.add_event(task_id, STAGE, "warn",
                          "compile errors not mapped to any function: %s" % [e.get("message") for e in errors][:3])
@@ -153,6 +175,12 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
                 content = ((resp.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
                 new_code = extract_code(content)
                 if new_code:
+                    validation_errors = validate_function_source(new_code)
+                    if validation_errors:
+                        db.add_event(task_id, STAGE, "warn",
+                                     "repair rejected %s: %s" % (
+                                         key, "; ".join(validation_errors)[:500]))
+                        continue
                     sources[key] = new_code
                     repairs = int(row.get("repairs") or 0) + 1
                     row["repairs"] = repairs

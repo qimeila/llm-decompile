@@ -7,6 +7,7 @@ from typing import Any, Dict
 from packages.core.db import Database
 from packages.core.llm import LlmGateway, extract_code
 from packages.core.prompts import SYSTEM_PROMPT
+from packages.core.validation import validate_function_source
 
 log = logging.getLogger("llm-decompile.worker.llm")
 
@@ -33,17 +34,34 @@ def run_llm(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str, Any]
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ])
-            message = ((resp.get("choices") or [{}])[0].get("message") or {})
+            choice = (resp.get("choices") or [{}])[0]
+            message = choice.get("message") or {}
+            finish_reason = choice.get("finish_reason")
             code = extract_code(message.get("content") or "")
             usage = resp.get("usage") or {}
-            db.save_function_source(
-                task_id, func_key, code, compiled=None, repairs=0,
-                model=resp.get("model") or getattr(settings, "llm_model", ""),
-                prompt_tokens=usage.get("prompt_tokens"),
-                completion_tokens=usage.get("completion_tokens"),
-                error=None,
-            )
-            done += 1
+            model = resp.get("model") or getattr(settings, "llm_model", "")
+            validation_errors: list[str] = []
+            if finish_reason == "length":
+                validation_errors.append("LLM response truncated (finish_reason=length)")
+            validation_errors.extend(validate_function_source(code))
+            if validation_errors:
+                message_text = "; ".join(validation_errors)[:500]
+                db.save_function_source(
+                    task_id, func_key, None, compiled=None, repairs=0, model=model,
+                    prompt_tokens=usage.get("prompt_tokens"),
+                    completion_tokens=usage.get("completion_tokens"),
+                    error=message_text,
+                )
+                db.add_event(task_id, STAGE, "warn",
+                             "llm invalid output %s: %s" % (func_key, message_text))
+            else:
+                db.save_function_source(
+                    task_id, func_key, code, compiled=None, repairs=0, model=model,
+                    prompt_tokens=usage.get("prompt_tokens"),
+                    completion_tokens=usage.get("completion_tokens"),
+                    error=None,
+                )
+                done += 1
         except Exception as exc:  # noqa: BLE001
             db.save_function_source(task_id, func_key, None, error=str(exc)[:500])
             db.add_event(task_id, STAGE, "error", "llm failed %s: %s" % (func_key, exc))
