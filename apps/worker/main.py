@@ -67,11 +67,19 @@ class Worker:
                 log.exception("worker loop error")
                 time.sleep(self.settings.poll_interval)
 
+    def _task_cancelled(self, task_id: str) -> bool:
+        current = self.db.get_task(task_id) or {}
+        return current.get("status") == "cancelled"
+
     def process(self, task: Dict[str, Any]) -> None:
         task_id = str(task["id"])
         log.info("task %s: start (chain=%s address=%s attempt=%s)",
                  task_id, task["chain_id"], task["address"], task.get("attempts"))
         try:
+            if self._task_cancelled(task_id):
+                log.info("task %s: cancelled before start", task_id)
+                return
+
             # ---- M0: fetch bytecode + proxy resolution ----
             fetch_result = run_fetch_bytecode(self.db, self.rpc, task)
             task.update({
@@ -85,8 +93,16 @@ class Worker:
                 "proxy": fetch_result.proxy,
             })
 
+            if self._task_cancelled(task_id):
+                log.info("task %s: cancelled after fetch", task_id)
+                return
+
             # ---- M2: Tenderly trace 关键具体值 ----
             run_trace(self.db, self.settings, task)
+
+            if self._task_cancelled(task_id):
+                log.info("task %s: cancelled after trace", task_id)
+                return
 
             # ---- M1: static analysis ----
             # A normal contract has one self target. A proxy has its resolved
@@ -94,6 +110,9 @@ class Worker:
             targets = fetch_result.analysis_targets
             base_workdir = task_workdir(task)
             for index, target in enumerate(targets):
+                if self._task_cancelled(task_id):
+                    log.info("task %s: cancelled during static analysis", task_id)
+                    return
                 target_workdir = (base_workdir / ("target_%d" % index)
                                   if len(targets) > 1 else base_workdir)
                 bytecode_hex = _hex_body(target.bytecode)
@@ -103,10 +122,21 @@ class Worker:
                 run_gigahorse(self.db, task, target_workdir, bytecode_hex,
                               replace=replace, key_prefix=key_prefix)
 
+            if self._task_cancelled(task_id):
+                log.info("task %s: cancelled before llm", task_id)
+                return
+
             # ---- M2: prompt -> LLM -> aggregate/compile ----
             run_assemble(self.db, task)
             run_llm(self.db, self.settings, task)
+            if self._task_cancelled(task_id):
+                log.info("task %s: cancelled after llm", task_id)
+                return
             run_aggregate(self.db, self.settings, task)
+
+            if self._task_cancelled(task_id):
+                log.info("task %s: cancelled after aggregate", task_id)
+                return
 
             # ---- M3: 语义验证（debug_traceCall + stateOverride） ----
             run_validate(self.db, self.settings, task)
@@ -120,6 +150,9 @@ class Worker:
         except Exception as exc:  # noqa: BLE001
             log.exception("task %s: failed", task_id)
             error = {"code": type(exc).__name__, "message": str(exc)[:1000]}
+            if self._task_cancelled(task_id):
+                log.info("task %s: cancelled; suppressing failure requeue", task_id)
+                return
             if int(task.get("attempts") or 0) < MAX_ATTEMPTS:
                 self.db.requeue(task_id, error)
             else:

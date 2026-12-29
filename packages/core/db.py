@@ -115,6 +115,20 @@ class Database:
                 cur.execute("select * from public.tasks where id = %s", (task_id,))
                 return cur.fetchone(), False
 
+    def cancel_task(self, task_id: str, reason: Optional[str] = None) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    update public.tasks
+                    set status = 'cancelled', locked_at = null,
+                        error = %s::jsonb, updated_at = now()
+                    where id = %s
+                    """,
+                    (_json({"code": "CANCELLED", "message": reason or "task cancelled"}),
+                     task_id),
+                )
+
     def claim_task(self, worker_id: str) -> Optional[Dict[str, Any]]:
         """FOR UPDATE SKIP LOCKED 认领一个 queued 任务。"""
         with self.connection() as conn:
@@ -192,7 +206,7 @@ class Database:
                     update public.tasks
                     set status = 'done', progress = %s, stage = coalesce(%s, stage),
                         finished_at = now(), locked_at = null, error = null, updated_at = now()
-                    where id = %s
+                    where id = %s and status = 'running'
                     """,
                     (progress, stage, task_id),
                 )
@@ -205,7 +219,7 @@ class Database:
                     update public.tasks
                     set status = 'failed', error = %s::jsonb, finished_at = now(),
                         locked_at = null, updated_at = now()
-                    where id = %s
+                    where id = %s and status = 'running'
                     """,
                     (_json(error), task_id),
                 )
