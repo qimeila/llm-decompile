@@ -147,3 +147,35 @@ def test_validation_allows_unknown_loads_only_in_assembly_not_function_call():
     assert validate_function_source(
         "function f() public { uint256 x = _tload(1); _tstore(1, x); }"
     ) == []
+
+
+def test_llm_gateway_omits_max_tokens_by_default(monkeypatch):
+    from packages.core import llm as llm_mod
+
+    captured = {}
+
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [], "usage": {}}
+
+    def _fake_post(url, json=None, headers=None, timeout=None):
+        captured["payload"] = json
+        return _Resp()
+
+    monkeypatch.setattr(llm_mod.httpx, "post", _fake_post)
+
+    class _Settings:
+        llm_url = "https://example.invalid/"
+        llm_api_key = "k"
+        llm_model = "m"
+        llm_efficiency = ""
+
+    gw = llm_mod.LlmGateway(_Settings())
+    gw.chat([{"role": "user", "content": "hi"}])
+    assert "max_tokens" not in captured["payload"]
+
+    gw.chat([{"role": "user", "content": "hi"}], max_tokens=123)
+    assert captured["payload"]["max_tokens"] == 123

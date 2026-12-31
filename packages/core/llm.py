@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import httpx
 
@@ -27,7 +27,7 @@ class LlmGateway:
                            else configured_retries if configured_retries is not None
                            else 3)
 
-    def chat(self, messages: List[Dict[str, str]], max_tokens: int = 4096,
+    def chat(self, messages: List[Dict[str, str]], max_tokens: Optional[int] = None,
              temperature: float = 0.2) -> Dict[str, Any]:
         if not self.base:
             raise LlmError("LLM gateway not configured (llmgateway.ini / LLM_GATEWAY_URL)")
@@ -35,9 +35,11 @@ class LlmGateway:
         payload: Dict[str, Any] = {
             "model": self.model,
             "messages": messages,
-            "max_tokens": max_tokens,
             "temperature": temperature,
         }
+        # 默认不传 max_tokens：让模型用满上下文窗口（1M），不人为截断
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
         if self.efficiency:
             payload["efficiency"] = self.efficiency
         headers = {"Authorization": "Bearer " + self.api_key,
