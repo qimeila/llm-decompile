@@ -85,6 +85,14 @@ def build_contract(functions: List[Dict[str, Any]],
     return "".join(parts), spans
 
 
+def failed_function_keys(rows: List[Dict[str, Any]]) -> List[str]:
+    """source 为空 or 带 error 的 func_key —— 需要回 llm 重新生成。"""
+    return sorted(
+        r["func_key"] for r in rows
+        if not (r.get("source") or "").strip() or r.get("error")
+    )
+
+
 def build_with_proxy(functions: List[Dict[str, Any]],
                      sources: Dict[str, str],
                      proxy_source: str) -> Tuple[str, Dict[str, Tuple[int, int]]]:
@@ -216,14 +224,21 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
             "repair_rounds": repair_rounds,
             "functions": sum(1 for v in sources.values() if v),
             "compile_errors": [e.get("message") for e in errors][:5],
+            "via_ir": bool(compile_res.get("via_ir")),
             "proxy": task.get("proxy"),
             "proxy_source": proxy_source,
             "analysis_code_hash": task.get("analysis_code_hash"),
         },
     )
-    # Checkpoint stays at aggregate on a compile failure; a subsequent
-    # attempt will resume here instead of re-running trace/heimdall/gigahorse/llm.
-    db.set_checkpoint(task_id, STAGE, 80)
+    # Checkpoint: a compile failure with missing/failed function sources rewinds
+    # to `llm` so the next attempt regenerates them; otherwise stay at aggregate.
+    failed_keys = failed_function_keys(db.get_function_results(task_id))
+    if not compiled and failed_keys:
+        db.set_checkpoint(task_id, "llm", 60)
+        db.add_event(task_id, STAGE, "warn",
+                     "checkpoint rewind to llm: %s" % ", ".join(failed_keys[:10]))
+    else:
+        db.set_checkpoint(task_id, STAGE, 80)
     db.add_event(task_id, STAGE, "info",
                  "aggregate: compiled=%s functions=%d repairs=%d" % (
                      compiled, sum(1 for v in sources.values() if v), repair_rounds),

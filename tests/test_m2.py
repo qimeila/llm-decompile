@@ -179,3 +179,33 @@ def test_llm_gateway_omits_max_tokens_by_default(monkeypatch):
 
     gw.chat([{"role": "user", "content": "hi"}], max_tokens=123)
     assert captured["payload"]["max_tokens"] == 123
+
+
+def test_solc_via_ir_fallback(monkeypatch):
+    from packages.core import solc as solc_mod
+
+    calls = []
+
+    def _fake_once(source, filename, timeout, contract_name, via_ir):
+        calls.append(via_ir)
+        if not via_ir:
+            return {"ok": False, "errors": [{"message": "Compiler error: Stack too deep."}],
+                    "abi": None, "bytecode": None, "deployed_bytecode": None}
+        return {"ok": True, "errors": [], "abi": [], "bytecode": "", "deployed_bytecode": ""}
+
+    monkeypatch.setattr(solc_mod, "_compile_once", _fake_once)
+    res = solc_mod.compile_source("contract A {}")
+    assert res["ok"] is True
+    assert res["via_ir"] is True
+    assert calls == [False, True]
+
+
+def test_failed_function_keys():
+    from apps.worker.stages.aggregate import failed_function_keys
+
+    rows = [
+        {"func_key": "0x1", "source": "function a() public {}"},
+        {"func_key": "0x2", "source": "", "error": None},
+        {"func_key": "0x3", "source": "function c() public {}", "error": "truncated"},
+    ]
+    assert failed_function_keys(rows) == ["0x2", "0x3"]
