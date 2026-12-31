@@ -63,6 +63,7 @@ def run_resolve(db: Database, task: Dict[str, Any]) -> Dict[str, Any]:
         grow = gigahorse.get(sel) or {}
         hargs = list(hrow.get("args") or [])
         gargs = list(grow.get("args") or [])
+        houtputs = list(hrow.get("outputs") or [])
         candidates = lookup.get(sel) or []
         result = resolve_function_name(func, candidates, heimdall_args=hargs or None)
 
@@ -87,6 +88,7 @@ def run_resolve(db: Database, task: Dict[str, Any]) -> Dict[str, Any]:
             name_candidates=result.get("candidates") or [],
             param_types=args,
             state_mutability=state_mutability,
+            output_types=houtputs,
         )
         if status == "resolved":
             resolved += 1

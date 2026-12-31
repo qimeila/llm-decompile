@@ -12,9 +12,13 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from packages.core.signature_utils import (
+    abi_type_from_abi_item,
     abi_type_from_param,
     canonical_abi_type,
+    parameter_name,
+    parse_signature,
     selector_from_signature,
+    selector_from_abi_function,
     signature_from_parts,
 )
 
@@ -34,8 +38,12 @@ class ParsedFunction:
     returns_start: Optional[int]
     returns_end: Optional[int]
     params: List[str] = field(default_factory=list)
+    param_names: List[str] = field(default_factory=list)
+    param_locations: List[Optional[str]] = field(default_factory=list)
     param_payable: List[bool] = field(default_factory=list)
     returns: List[str] = field(default_factory=list)
+    return_names: List[Optional[str]] = field(default_factory=list)
+    return_locations: List[Optional[str]] = field(default_factory=list)
     visibility: Optional[str] = None
     mutability: str = "nonpayable"
 
@@ -155,14 +163,21 @@ def parse_function(source: str) -> Optional[ParsedFunction]:
     mutability = mut_match.group(1) if mut_match else "nonpayable"
 
     params: List[str] = []
+    param_names: List[str] = []
+    param_locations: List[Optional[str]] = []
     param_payable: List[bool] = []
     if param_open is not None and param_close is not None:
         raw_params = source[param_open + 1:param_close]
-        for raw in _split_params(raw_params):
+        for index, raw in enumerate(_split_params(raw_params)):
             params.append(abi_type_from_param(raw))
+            param_names.append(parameter_name(raw) or ("arg%d" % index))
+            loc = re.search(r"\b(memory|calldata|storage)\b", raw)
+            param_locations.append(loc.group(1) if loc else None)
             param_payable.append(bool(re.search(r"\baddress\s+payable\b", raw)))
 
     returns: List[str] = []
+    return_names: List[Optional[str]] = []
+    return_locations: List[Optional[str]] = []
     if returns_start is not None and returns_end is not None:
         inner = source[returns_start:returns_end + 1]
         p = inner.find("(")
@@ -170,6 +185,9 @@ def parse_function(source: str) -> Optional[ParsedFunction]:
         if p >= 0 and q > p:
             for raw in _split_params(inner[p + 1:q]):
                 returns.append(abi_type_from_param(raw))
+                return_names.append(parameter_name(raw))
+                loc = re.search(r"\b(memory|calldata|storage)\b", raw)
+                return_locations.append(loc.group(1) if loc else None)
 
     return ParsedFunction(
         kind=kind,
@@ -181,8 +199,12 @@ def parse_function(source: str) -> Optional[ParsedFunction]:
         returns_start=returns_start,
         returns_end=returns_end,
         params=params,
+        param_names=param_names,
+        param_locations=param_locations,
         param_payable=param_payable,
         returns=returns,
+        return_names=return_names,
+        return_locations=return_locations,
         visibility=visibility,
         mutability=mutability,
     )
@@ -235,6 +257,159 @@ def make_fallback_internal(source: str, parsed: Optional[ParsedFunction] = None,
         return None
     body = source[parsed.brace_index:]
     return "function %s() internal %s" % (name, body)
+
+
+_ROLE_SELECTORS = (
+    "563bc5e1", "6ac5f9eb", "2b62b955", "71645909", "dbafb6e5",
+)
+_ROLE_SELECTOR_RE = re.compile(r"0x(?:%s)" % "|".join(_ROLE_SELECTORS), re.I)
+_ROLE_ASSIGN_RE = re.compile(
+    r"\(\s*bool\s+([A-Za-z_$][A-Za-z0-9_$]*)[^;]*?=\s*[^;]*?staticcall\s*\([^;]*?0x(?:%s)[^;]*?;"
+    % "|".join(_ROLE_SELECTORS),
+    re.S | re.I,
+)
+
+
+def normalize_role_checks(source: str) -> str:
+    """Normalise the common inverted role-registry check pattern.
+
+    A role registry call returns success when the caller is authorised.  Some
+    LLM outputs emit ``if (ok) revert(...)`` instead of ``if (!ok)``.  This
+    function fixes that deterministic control-flow inversion while leaving
+    already-correct checks untouched.
+    """
+    if not source or not _ROLE_SELECTOR_RE.search(source):
+        return source
+    replacements: List[Tuple[int, int, str]] = []
+    for match in _ROLE_ASSIGN_RE.finditer(source):
+        var = match.group(1)
+        start = match.end()
+        window = source[start:start + 1200]
+        if_m = re.search(r"if\s*\(\s*%s\s*\)" % re.escape(var), window)
+        if not if_m:
+            continue
+        abs_start = start + if_m.start()
+        abs_end = start + if_m.end()
+        body = source[abs_end:abs_end + 500]
+        if "revert" not in body:
+            continue
+        old = source[abs_start:abs_end]
+        new = "if (!%s)" % var
+        replacements.append((abs_start, abs_end, new))
+    for start, end, new in sorted(replacements, reverse=True):
+        source = source[:start] + new + source[end:]
+    return source
+
+
+def _dynamic_type(typ: str) -> bool:
+    t = canonical_abi_type(typ)
+    return t in ("bytes", "string") or t.endswith("]") or t.startswith("(")
+
+
+def _decl_type(typ: str, location: Optional[str], internal: bool = False) -> str:
+    if not _dynamic_type(typ):
+        return canonical_abi_type(typ)
+    if internal:
+        loc = "memory"
+    else:
+        # Normalized headers use public visibility; calldata is not valid for
+        # public function parameters, so use memory.
+        loc = "memory" if location in (None, "calldata") else location
+    return "%s %s" % (canonical_abi_type(typ), loc)
+
+
+def function_header_from_func(func: Dict[str, Any],
+                              parsed: Optional[ParsedFunction] = None) -> Optional[str]:
+    """Build a stable Solidity header from ABI metadata + the LLM's param names."""
+    if parsed is None or parsed.kind != "function" or not parsed.name:
+        return None
+    raw_name = str(func.get("name") or "").strip()
+    sig = parse_signature(raw_name)
+    is_public = bool(func.get("is_public"))
+
+    if is_public and sig:
+        target_name, target_args = sig[0], list(sig[1])
+    else:
+        target_name = parsed.name
+        target_args = list(parsed.params)
+
+    meta_args = [canonical_abi_type(x) for x in (func.get("param_types") or []) if x]
+    if meta_args and len(meta_args) == len(parsed.param_names):
+        target_args = meta_args
+    if len(target_args) != len(parsed.param_names):
+        # Resolved public signatures are authoritative; unresolved/internal
+        # functions may have incomplete Heimdall prototypes, so keep the
+        # source's inferred parameters when they cannot be matched.
+        if is_public and sig:
+            return None
+        target_args = list(parsed.params)
+
+    param_names = parsed.param_names or ["arg%d" % i for i in range(len(target_args))]
+    locations = parsed.param_locations
+    if len(locations) != len(target_args):
+        locations = [None] * len(target_args)
+    params = ", ".join(
+        "%s %s" % (_decl_type(typ, loc, internal=not is_public), name)
+        for typ, loc, name in zip(target_args, locations, param_names)
+    )
+
+    meta_returns = [canonical_abi_type(x) for x in (func.get("output_types") or []) if x]
+    if meta_returns and (not parsed.returns or len(meta_returns) == len(parsed.returns)):
+        target_returns = meta_returns
+    else:
+        target_returns = list(parsed.returns)
+
+    return_names = parsed.return_names
+    if len(return_names) != len(target_returns):
+        return_names = [None] * len(target_returns)
+    return_locations = parsed.return_locations
+    if len(return_locations) != len(target_returns):
+        return_locations = [None] * len(target_returns)
+    returns = ""
+    if target_returns:
+        parts = []
+        for typ, name, loc in zip(target_returns, return_names, return_locations):
+            rendered = _decl_type(typ, loc, internal=False)
+            parts.append("%s %s" % (rendered, name) if name else rendered)
+        returns = " returns (%s)" % ", ".join(parts)
+
+    state_mutability = str(func.get("state_mutability") or "").lower()
+    if state_mutability not in ("payable", "view", "pure", "nonpayable"):
+        state_mutability = parsed.mutability
+    if not is_public and state_mutability == "payable":
+        state_mutability = "nonpayable"
+    mut = "" if state_mutability in ("", "nonpayable") else " " + state_mutability
+    visibility = "public" if is_public else "internal"
+    return "function %s(%s) %s%s%s" % (target_name, params, visibility, mut, returns)
+
+
+def apply_header(source: str, header: Optional[str]) -> str:
+    """Replace a fragment's declaration header while preserving its body."""
+    if not header:
+        return source
+    parsed = parse_function(source)
+    if not parsed or parsed.kind != "function":
+        return source
+    return header.rstrip() + " " + source[parsed.brace_index:]
+
+
+def function_signature(func: Dict[str, Any]) -> str:
+    """Return a canonical ``name(types)`` label for prompts/call relations."""
+    header = str(func.get("frozen_header") or "").strip()
+    if header:
+        parsed = parse_function(header + " {}")
+        if parsed and parsed.name:
+            sig = signature_from_parts(parsed.name, parsed.params)
+            if sig:
+                return sig
+    raw = str(func.get("name") or "").strip()
+    parsed_sig = parse_signature(raw)
+    if parsed_sig:
+        sig = signature_from_parts(parsed_sig[0], parsed_sig[1])
+        if sig:
+            return sig
+    args = [canonical_abi_type(x) for x in (func.get("param_types") or []) if x]
+    return "func_%s(%s)" % (func.get("func_key") or "?", ",".join(args))
 
 
 def make_route(func: Dict[str, Any], source: str,
@@ -316,6 +491,99 @@ def render_fallback_router(routes: List[Dict[str, Any]],
         lines.append("    revert();")
     lines.append("}")
     return "\n".join(lines)
+
+
+def abi_metadata_check(functions: List[Dict[str, Any]], abi: Any) -> Dict[str, Any]:
+    """Check compiled ABI inputs/outputs/mutability against resolved metadata."""
+    by_selector: Dict[str, Dict[str, Any]] = {}
+    if isinstance(abi, list):
+        for item in abi:
+            sel = selector_from_abi_function(item)
+            if sel:
+                by_selector[sel] = item
+    errors: List[Dict[str, Any]] = []
+    for func in functions:
+        if not func.get("is_public"):
+            continue
+        selector = str(func.get("selector") or "").lower()
+        item = by_selector.get(selector)
+        if not selector or not item:
+            continue
+        sig = parse_signature(str(func.get("name") or ""))
+        if not sig:
+            continue
+        expected_inputs = [canonical_abi_type(x) for x in (func.get("param_types") or [])]
+        if not expected_inputs:
+            expected_inputs = list(sig[1])
+        actual_inputs = [abi_type_from_abi_item(x) for x in (item.get("inputs") or [])]
+        if expected_inputs != actual_inputs:
+            errors.append({
+                "func_key": func.get("func_key"),
+                "field": "inputs",
+                "expected": expected_inputs,
+                "actual": actual_inputs,
+            })
+        expected_outputs = [canonical_abi_type(x) for x in (func.get("output_types") or [])]
+        actual_outputs = [abi_type_from_abi_item(x) for x in (item.get("outputs") or [])]
+        if expected_outputs and expected_outputs != actual_outputs:
+            errors.append({
+                "func_key": func.get("func_key"),
+                "field": "outputs",
+                "expected": expected_outputs,
+                "actual": actual_outputs,
+            })
+        expected_mut = str(func.get("state_mutability") or "").lower()
+        actual_mut = str(item.get("stateMutability") or "").lower()
+        if expected_mut and expected_mut != actual_mut:
+            errors.append({
+                "func_key": func.get("func_key"),
+                "field": "stateMutability",
+                "expected": expected_mut,
+                "actual": actual_mut,
+            })
+    return {"errors": errors, "func_keys": sorted({str(e["func_key"]) for e in errors})}
+
+
+def event_declarations(functions: List[Dict[str, Any]]) -> List[str]:
+    """Generate event declarations from TAC LOG signatures and topic counts."""
+    max_indexed: Dict[str, Tuple[str, int]] = {}
+    for func in functions:
+        logs = func.get("event_logs") or []
+        if isinstance(logs, str):
+            import json
+            try:
+                logs = json.loads(logs)
+            except ValueError:
+                logs = []
+        for log in logs if isinstance(logs, list) else []:
+            sig = str(log.get("signature") or "").strip()
+            parsed = parse_signature(sig)
+            if not parsed:
+                continue
+            op = str(log.get("op") or "").upper()
+            if not re.match(r"^LOG[0-4]$", op):
+                continue
+            topics = int(op[-1])
+            indexed = max(0, min(len(parsed[1]), topics - 1))
+            if sig not in max_indexed or indexed > max_indexed[sig][1]:
+                max_indexed[sig] = (sig, indexed)
+
+    declarations: List[str] = []
+    seen = set()
+    for sig, (_, indexed) in sorted(max_indexed.items()):
+        parsed = parse_signature(sig)
+        if not parsed:
+            continue
+        name, args = parsed
+        params = []
+        for i, typ in enumerate(args):
+            marker = " indexed" if i < indexed else ""
+            params.append("%s%s _arg%d" % (typ, marker, i))
+        decl = "event %s(%s);" % (name, ", ".join(params))
+        if decl not in seen:
+            seen.add(decl)
+            declarations.append(decl)
+    return declarations
 
 
 def selector_coverage(functions: List[Dict[str, Any]], abi: Any,

@@ -159,6 +159,11 @@ def parse(out_dir: Path) -> Dict[str, Any]:
         nxt[stmt].append(n)
 
     values: Dict[str, str] = {v: val for v, val in _rows(out_dir / "TAC_Variable_Value.csv", 2)}
+    event_signatures = {
+        topic.lower(): name
+        for topic, name in _rows(out_dir / "EventSignatureInContract.csv", 2)
+        if topic and name
+    }
     block_heads: Dict[str, str] = {b: s for b, s in _rows(out_dir / "TAC_Block_Head.csv", 2)}
     block_gas: Dict[str, str] = {b: g for b, g in _rows(out_dir / "TAC_Block_Gas.csv", 2)}
 
@@ -180,6 +185,7 @@ def parse(out_dir: Path) -> Dict[str, Any]:
     for fn in func_keys:
         stmts = sorted(set(func_stmts.get(fn, [])), key=_hex_key)
         statements = []
+        event_logs = []
         for stmt in stmts:
             statements.append({
                 "id": stmt,
@@ -189,6 +195,21 @@ def parse(out_dir: Path) -> Dict[str, Any]:
                 "defs": [v for _, v in sorted(defs.get(stmt, []))],
                 "next": sorted(nxt.get(stmt, []), key=_hex_key),
             })
+            op_name = (op.get(stmt) or "").upper()
+            if op_name in ("LOG0", "LOG1", "LOG2", "LOG3", "LOG4"):
+                use_rows = [
+                    {"index": i, "var": v, "value": values.get(v)}
+                    for i, v in sorted(uses.get(stmt, []))
+                ]
+                topic0 = next(
+                    (u.get("value") for u in use_rows if u.get("index") == 2), None
+                )
+                event_logs.append({
+                    "stmt": stmt,
+                    "op": op_name,
+                    "signature": event_signatures.get(str(topic0 or "").lower()),
+                    "uses": use_rows,
+                })
 
         seen_blocks = list(dict.fromkeys(
             block_of.get(stmt) for stmt in stmts if block_of.get(stmt)))
@@ -211,6 +232,7 @@ def parse(out_dir: Path) -> Dict[str, Any]:
             "is_inner": fn in inner,
             "statements": statements,
             "blocks": blocks,
+            "event_logs": event_logs,
             "tac_text": _render_tac(blocks, statements, values),
         })
 

@@ -324,15 +324,18 @@ class Database:
                     cur.execute(
                         """
                         insert into public.signatures
-                            (task_id, selector, signature, args, source, state_mutability)
-                        values (%s, %s, %s, %s::jsonb, %s, %s)
+                            (task_id, selector, signature, args, outputs, source,
+                             state_mutability)
+                        values (%s, %s, %s, %s::jsonb, %s::jsonb, %s, %s)
                         on conflict (task_id, selector, source) do update
                         set signature = excluded.signature,
                             args = excluded.args,
+                            outputs = excluded.outputs,
                             state_mutability = excluded.state_mutability
                         """,
                         (task_id, row["selector"], row.get("signature"),
-                         json.dumps(row.get("args") or []), source,
+                         json.dumps(row.get("args") or []),
+                         json.dumps(row.get("outputs") or []), source,
                          row.get("state_mutability")),
                     )
 
@@ -346,23 +349,27 @@ class Database:
                     cur.execute(
                         """
                         insert into public.functions
-                            (task_id, func_key, name, selector, is_public, is_inner, tac, tac_text)
-                        values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                            (task_id, func_key, name, selector, is_public, is_inner,
+                             tac, tac_text, event_logs)
+                        values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s::jsonb)
                         on conflict (task_id, func_key) do update
                         set name = excluded.name, selector = excluded.selector,
                             is_public = excluded.is_public, is_inner = excluded.is_inner,
-                            tac = excluded.tac, tac_text = excluded.tac_text
+                            tac = excluded.tac, tac_text = excluded.tac_text,
+                            event_logs = excluded.event_logs
                         """,
                         (task_id, row["func_key"], row.get("name"), row.get("selector"),
                          bool(row.get("is_public")), bool(row.get("is_inner")),
-                         json.dumps(row.get("statements") or []), row.get("tac_text")),
+                         json.dumps(row.get("statements") or []), row.get("tac_text"),
+                         json.dumps(row.get("event_logs") or [], ensure_ascii=False)),
                     )
 
     def update_function_resolution(self, task_id: str, func_key: str,
                                    name: Optional[str], name_status: Optional[str],
                                    name_source: Optional[str], name_candidates: Any,
                                    param_types: Any,
-                                   state_mutability: Optional[str]) -> None:
+                                   state_mutability: Optional[str],
+                                   output_types: Any = None) -> None:
         with self.connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -373,13 +380,26 @@ class Database:
                         name_source = %s,
                         name_candidates = %s::jsonb,
                         param_types = %s::jsonb,
-                        state_mutability = %s
+                        state_mutability = %s,
+                        output_types = coalesce(%s::jsonb, output_types)
                     where task_id = %s and func_key = %s
                     """,
                     (name, name_status, name_source,
                      json.dumps(name_candidates or [], ensure_ascii=False),
                      json.dumps(param_types or [], ensure_ascii=False),
-                     state_mutability, task_id, func_key),
+                     state_mutability,
+                     None if output_types is None else json.dumps(output_types, ensure_ascii=False),
+                     task_id, func_key),
+                )
+
+    def update_function_header(self, task_id: str, func_key: str,
+                               header: Optional[str]) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "update public.functions set frozen_header = %s "
+                    "where task_id = %s and func_key = %s",
+                    (header, task_id, func_key),
                 )
 
     def replace_call_edges(self, task_id: str, rows: List[Dict[str, Any]],

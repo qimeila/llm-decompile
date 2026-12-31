@@ -15,18 +15,24 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
-from apps.worker.stages.aggregate import CONTRACT_NAME, run_aggregate
+from apps.worker.stages.aggregate import (
+    CONTRACT_NAME,
+    collect_canonical_signatures,
+    run_aggregate,
+)
 from packages.core.db import Database
+from packages.core.generation import normalize_generated_function, validate_generated_function
 from packages.core.llm import LlmGateway, extract_code
 from packages.core.prompts import SYSTEM_PROMPT
 from packages.core.replay import adjust_fee, build_call, compare, trace_call, trace_tx
 from packages.core.rpc import AlchemyClient
 from packages.core.solc import compile_source
+from packages.core.validation import validate_function_source
 
 log = logging.getLogger("llm-decompile.worker.validate")
 
 STAGE = "validate"
-MAX_VALIDATE_TXS = 20
+MAX_VALIDATE_TXS = 50
 MAX_VALIDATE_ROUNDS = 3
 
 
@@ -48,7 +54,7 @@ def pick_traces(traces: List[Dict[str, Any]],
 
 
 def repair_message(run: Dict[str, Any], diff: Dict[str, Any],
-                   others: List[str]) -> str:
+                   others: List[str], signatures: Optional[List[str]] = None) -> str:
     lines = [
         "链上差分回放验证失败。基线是实际链上执行（debug_traceTransaction），"
         "候选是用你的代码 + stateOverride 后的 debug_traceCall：",
@@ -59,8 +65,14 @@ def repair_message(run: Dict[str, Any], diff: Dict[str, Any],
         "- 实际 revert/error: %s" % (diff.get("baseline_error"),),
         "- 你的 revert/error: %s" % (diff.get("candidate_error"),),
         "- 存储变化一致: %s" % (diff.get("storage_equal"),),
+        "- 日志一致: %s (实际 %s 条, 候选 %s 条)" % (
+            diff.get("logs_equal"), diff.get("baseline_logs"), diff.get("candidate_logs")),
     ]
     text = "\n".join(lines)
+    if signatures:
+        text += "\n\n相关函数完整签名（参数顺序和类型必须保持一致）：\n" + "\n".join(
+            "- " + sig for sig in signatures[:80]
+        )
     if others:
         text += "\n\n同调用链上的相关函数（仅供参考）：\n\n" + "\n\n".join(others)
     text += "\n\n请找出根因，只修改上面这个函数并重新输出它（只输出 ```solidity ... ``` 代码块）。"
@@ -76,6 +88,9 @@ def _repair_failed(db: Database, gateway: LlmGateway, task_id: str,
                    for f in functions if f.get("selector")}
     edges = db.get_call_edges(task_id)
     frows = {r["func_key"]: r for r in db.get_function_results(task_id)}
+    signatures = collect_canonical_signatures({
+        k: (r.get("source") or "") for k, r in frows.items()
+    })
 
     changed = False
     seen = set()
@@ -122,19 +137,35 @@ def _repair_failed(db: Database, gateway: LlmGateway, task_id: str,
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": row.get("prompt") or ""},
                 {"role": "assistant", "content": row.get("source") or ""},
-                {"role": "user", "content": repair_message(run, run.get("diff") or {}, others)},
+                {"role": "user", "content": repair_message(
+                    run, run.get("diff") or {}, others, signatures=signatures
+                )},
             ]
             try:
                 resp = gateway.chat(messages)
                 content = ((resp.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-                new_code = extract_code(content)
-                if new_code and new_code.strip() != (row.get("source") or "").strip():
-                    repairs = int(row.get("repairs") or 0) + 1
-                    db.save_function_source(task_id, fk, new_code, repairs=repairs)
-                    row["source"] = new_code
-                    changed = True
-                    db.add_event(task_id, STAGE, "info",
-                                 "validate repair: 已让 LLM 修改 %s (第 %d 次)" % (fk, repairs))
+                raw_code = extract_code(content)
+                if raw_code:
+                    func = by_key.get(fk) or {}
+                    new_code, header, norm_errors = normalize_generated_function(raw_code, func)
+                    validation_errors = list(norm_errors)
+                    validation_errors.extend(validate_function_source(new_code))
+                    validation_errors.extend(validate_generated_function(new_code, func))
+                    if validation_errors:
+                        db.add_event(task_id, STAGE, "warn",
+                                     "validate repair rejected %s: %s" % (
+                                         fk, "; ".join(validation_errors)[:500]))
+                        continue
+                    if new_code.strip() != (row.get("source") or "").strip():
+                        repairs = int(row.get("repairs") or 0) + 1
+                        db.save_function_source(task_id, fk, new_code, repairs=repairs)
+                        if header:
+                            db.update_function_header(task_id, fk, header)
+                            func["frozen_header"] = header
+                        row["source"] = new_code
+                        changed = True
+                        db.add_event(task_id, STAGE, "info",
+                                     "validate repair: 已让 LLM 修改 %s (第 %d 次)" % (fk, repairs))
             except Exception as exc:  # noqa: BLE001
                 db.add_event(task_id, STAGE, "error", "validate repair failed %s: %s" % (fk, exc))
     return changed
@@ -182,7 +213,42 @@ def _same_result(a: Dict[str, Any], b: Dict[str, Any], contract: str,
                  a_pre: Any, b_pre: Any) -> bool:
     """控制组(traceCall@N-1) 与 实际(debug_traceTransaction) 是否一致。"""
     cmp_ = compare(a, b, a_pre, b_pre, contract)
-    return bool(cmp_["error_match"] and cmp_["output_match"] and cmp_["storage_match"])
+    return bool(cmp_["error_match"] and cmp_["output_match"]
+                and cmp_["storage_match"] and cmp_["logs_match"])
+
+
+def selector_coverage_summary(functions: List[Dict[str, Any]],
+                              runs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    original = sorted({
+        str(f.get("selector") or "").lower()
+        for f in functions
+        if f.get("is_public") and str(f.get("selector") or "").lower()
+        and str(f.get("selector") or "").lower() != "0x00000000"
+    })
+    sampled = sorted({
+        str(r.get("selector") or "").lower()
+        for r in runs
+        if r.get("selector")
+    })
+    evaluated = [r for r in runs if not r.get("skipped")]
+    passed = sorted({
+        str(r.get("selector") or "").lower()
+        for r in evaluated
+        if r.get("passed") and r.get("selector")
+    })
+    unvalidated = [s for s in original if s not in set(passed)]
+    coverage = round(len(passed) / len(original), 3) if original else None
+    sample_total = len(evaluated)
+    sample_passed = sum(1 for r in evaluated if r.get("passed"))
+    sample_pass_rate = round(sample_passed / sample_total, 3) if sample_total else None
+    return {
+        "original_selectors": original,
+        "sampled_selectors": sampled,
+        "validated_selectors": passed,
+        "unvalidated_selectors": unvalidated,
+        "selector_coverage": coverage,
+        "sample_pass_rate": sample_pass_rate,
+    }
 
 
 def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str, Any]:
@@ -201,12 +267,15 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
     if not result or not result.get("source"):
         raise RuntimeError("no decompiled source to validate")
 
+    functions = db.get_functions(task_id)
     traces = db.get_traces(task_id)
     trace_by_hash = {t["tx_hash"]: t for t in traces}
     targets = pick_traces(traces)
     if not targets:
         db.add_event(task_id, STAGE, "warn", "no traces to validate")
-        return {"passed": 0, "total": 0}
+        cov = selector_coverage_summary(functions, [])
+        return {"passed": 0, "total": 0, "confidence": cov.get("selector_coverage"),
+                **cov}
 
     alchemy = AlchemyClient(settings)
     gateway = LlmGateway(settings)
@@ -348,9 +417,19 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
         evaluated = [r for r in runs if not r.get("skipped")]
         passed_n = sum(1 for r in evaluated if r["passed"])
         total = len(evaluated)
-        confidence = round(passed_n / total, 3) if total else None
+        cov = selector_coverage_summary(functions, runs)
+        sample_pass_rate = cov.get("sample_pass_rate")
+        confidence = cov.get("selector_coverage")
+        if confidence is None:
+            confidence = sample_pass_rate
         validation = {
             "passed": passed_n, "total": total, "confidence": confidence,
+            "sample_pass_rate": sample_pass_rate,
+            "selector_coverage": cov.get("selector_coverage"),
+            "original_selectors": cov.get("original_selectors"),
+            "sampled_selectors": cov.get("sampled_selectors"),
+            "validated_selectors": cov.get("validated_selectors"),
+            "unvalidated_selectors": cov.get("unvalidated_selectors"),
             "round": round_idx, "skipped": len(runs) - total,
             "override_targets": override_targets,
             "storage_contract": contract,
@@ -361,9 +440,13 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
         db.update_result_validation(task_id, validation, confidence)
         db.update_stage(task_id, STAGE, 90 + min(9, round_idx * 3))
         final = {"passed": passed_n, "total": total, "confidence": confidence,
+                 "sample_pass_rate": sample_pass_rate,
+                 "selector_coverage": cov.get("selector_coverage"),
+                 "unvalidated_selectors": cov.get("unvalidated_selectors"),
                  "rounds": round_idx, "skipped": len(runs) - total}
-        log.info("task %s: validate round %d -> %d/%d (skipped %d)",
-                 task_id, round_idx, passed_n, total, len(runs) - total)
+        log.info("task %s: validate round %d -> %d/%d (coverage=%s, skipped %d)",
+                 task_id, round_idx, passed_n, total, cov.get("selector_coverage"),
+                 len(runs) - total)
 
         if passed_n == total or round_idx == MAX_VALIDATE_ROUNDS:
             break
@@ -376,8 +459,9 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
         db.update_stage(task_id, STAGE, 90)
 
     db.add_event(task_id, STAGE, "info",
-                 "validate: %d/%d passed (confidence=%s, skipped=%s)" % (
+                 "validate: %d/%d passed (coverage=%s, confidence=%s, skipped=%s)" % (
                      final.get("passed", 0), final.get("total", 0),
-                     final.get("confidence"), final.get("skipped")),
+                     final.get("selector_coverage"), final.get("confidence"),
+                     final.get("skipped")),
                  final)
     return final

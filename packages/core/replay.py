@@ -99,7 +99,7 @@ def compare(baseline_call: Optional[Dict[str, Any]], candidate_call: Optional[Di
     storage_match = storage_diff(baseline_pre, contract) == storage_diff(candidate_pre, contract)
     logs_match = _logs_key(b.get("logs")) == _logs_key(c.get("logs"))
 
-    passed = bool(error_match and output_match and storage_match)
+    passed = bool(error_match and output_match and storage_match and logs_match)
     return {
         "passed": passed,
         "error_match": error_match,
@@ -113,6 +113,9 @@ def compare(baseline_call: Optional[Dict[str, Any]], candidate_call: Optional[Di
             "candidate_output": c.get("output"),
             "baseline_logs": len(b.get("logs") or []),
             "candidate_logs": len(c.get("logs") or []),
+            "logs_equal": logs_match,
+            "baseline_log_topics": [l.get("topics") for l in (b.get("logs") or [])][:5],
+            "candidate_log_topics": [l.get("topics") for l in (c.get("logs") or [])][:5],
             "baseline_storage": storage_diff(baseline_pre, contract),
             "candidate_storage": storage_diff(candidate_pre, contract),
         },

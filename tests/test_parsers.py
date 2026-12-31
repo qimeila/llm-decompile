@@ -42,4 +42,6 @@ def test_parse_heimdall_abi():
     by_sel = {r["selector"]: r for r in rows}
     assert by_sel["0x60fe47b1"]["args"] == ["uint256"]
     assert by_sel["0x60fe47b1"]["signature"] is None
+    assert by_sel["0x60fe47b1"]["outputs"] == []
+    assert by_sel["0x60fe47b1"]["state_mutability"] == "payable"
     assert "0x0c55699c" in by_sel

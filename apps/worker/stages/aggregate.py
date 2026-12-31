@@ -9,13 +9,18 @@ from packages.core.db import Database
 from packages.core.llm import LlmGateway, extract_code
 from packages.core.prompts import SYSTEM_PROMPT, function_label
 from packages.core.dispatch import (
+    abi_metadata_check,
+    event_declarations,
+    function_signature,
     make_fallback_internal,
     make_route,
     parse_function,
     render_fallback_router,
     selector_coverage,
 )
+from packages.core.generation import normalize_generated_function, validate_generated_function
 from packages.core.parsers.gigahorse import normalize_selector
+from packages.core.signature_utils import parse_signature
 from packages.core.proxy import render_proxy_source
 from packages.core.solc import compile_source
 from packages.core.validation import validate_function_source
@@ -81,17 +86,28 @@ def build_contract_with_meta(functions: List[Dict[str, Any]],
     unknown.
     """
     transformed: Dict[str, str] = {}
+    normalized: Dict[str, str] = {}
     routes: List[Dict[str, Any]] = []
     route_selectors: List[str] = []
     fallback_key = None
     fallback_impl = None
     parse_errors: List[Dict[str, Any]] = []
 
-    # First pass: decide which functions need fallback dispatch.
+    # First pass: freeze/restore signatures and decide which functions need
+    # fallback dispatch.
     for func in functions:
         key = func.get("func_key")
         code = (sources.get(key) or "").strip()
         if not key or not code:
+            continue
+        code, _header, norm_errors = normalize_generated_function(code, func)
+        if norm_errors:
+            parse_errors.append({"func_key": key, "message": "; ".join(norm_errors)[:300]})
+        normalized[key] = code
+        # A resolved public function with a signature mismatch must not be
+        # hidden behind a fallback route; leave it exposed so selector/ABI
+        # coverage fails and the repair loop fixes its signature.
+        if norm_errors and func.get("is_public") and parse_signature(str(func.get("name") or "")):
             continue
         parsed = parse_function(code)
         if not parsed:
@@ -123,7 +139,7 @@ def build_contract_with_meta(functions: List[Dict[str, Any]],
 
     # The original fallback body is preserved behind the generated dispatcher.
     if routes and fallback_key:
-        fallback_code = (sources.get(fallback_key) or "").strip()
+        fallback_code = (normalized.get(fallback_key) or (sources.get(fallback_key) or "")).strip()
         fallback_parsed = parse_function(fallback_code)
         internal_fallback = make_fallback_internal(
             fallback_code, fallback_parsed, name="_decompiled_fallback"
@@ -137,10 +153,15 @@ def build_contract_with_meta(functions: List[Dict[str, Any]],
 
     parts: List[str] = [HEADER]
     pos = len(HEADER)
+    events = event_declarations(functions)
+    if events:
+        event_block = "\n" + "\n".join("    " + event for event in events) + "\n"
+        parts.append(event_block)
+        pos += len(event_block)
     spans: Dict[str, Tuple[int, int]] = {}
     for func in functions:
         key = func.get("func_key")
-        code = (transformed.get(key) or (sources.get(key) or "")).strip()
+        code = (transformed.get(key) or normalized.get(key) or (sources.get(key) or "")).strip()
         if not code:
             continue
         title = "\n    // ---- %s | %s ----\n" % (function_label(func), key)
@@ -163,6 +184,7 @@ def build_contract_with_meta(functions: List[Dict[str, Any]],
         "routes": routes,
         "route_selectors": route_selectors,
         "parse_errors": parse_errors,
+        "event_declarations": events,
         "fallback_impl": fallback_impl,
     }
     return "".join(parts), spans, meta
@@ -174,6 +196,24 @@ def build_contract(functions: List[Dict[str, Any]],
     """Backward-compatible two-value wrapper."""
     text, spans, _ = build_contract_with_meta(functions, sources, proxy_source=proxy_source)
     return text, spans
+
+
+def collect_canonical_signatures(sources: Dict[str, str]) -> List[str]:
+    """Return canonical ``name(types)`` signatures for repair prompts."""
+    out: List[str] = []
+    seen = set()
+    for code in sources.values():
+        parsed = parse_function(code or "")
+        if not parsed or parsed.kind != "function" or not parsed.name:
+            continue
+        sig = function_signature({
+            "func_key": "?",
+            "name": parsed.name + "(" + ",".join(parsed.params) + ")",
+        })
+        if sig and sig not in seen:
+            seen.add(sig)
+            out.append(sig)
+    return out
 
 
 def failed_function_keys(rows: List[Dict[str, Any]]) -> List[str]:
@@ -228,6 +268,7 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
     functions = db.get_functions(task_id)
     rows = db.get_function_results(task_id)
     by_key = {r["func_key"]: r for r in rows}
+    funcs_by_key = {f["func_key"]: f for f in functions}
     sources = {k: (r.get("source") or "") for k, r in by_key.items()}
     proxy_info = task.get("proxy") or {}
     if not proxy_info and task.get("is_proxy"):
@@ -246,6 +287,7 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
     compile_res: Dict[str, Any] = {"ok": False, "errors": [{"message": "not compiled"}], "abi": None}
     meta: Dict[str, Any] = {}
     coverage: Dict[str, Any] = {}
+    metadata_check: Dict[str, Any] = {}
     repair_rounds = 0
 
     for attempt in range(MAX_REPAIR_ROUNDS + 1):
@@ -256,10 +298,21 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
             coverage = selector_coverage(
                 functions, compile_res.get("abi"), meta.get("route_selectors") or []
             )
+            metadata_check = abi_metadata_check(functions, compile_res.get("abi"))
             if coverage.get("missing"):
                 compile_res["ok"] = False
                 compile_res["errors"] = list(compile_res.get("errors") or []) + [{
                     "message": "missing selector coverage: %s" % ", ".join(coverage["missing"][:10]),
+                }]
+            elif metadata_check.get("errors"):
+                compile_res["ok"] = False
+                details = [
+                    "%s %s expected=%s actual=%s" % (
+                        e.get("func_key"), e.get("field"), e.get("expected"), e.get("actual"))
+                    for e in metadata_check["errors"][:5]
+                ]
+                compile_res["errors"] = list(compile_res.get("errors") or []) + [{
+                    "message": "ABI metadata mismatch: %s" % "; ".join(details),
                 }]
             else:
                 break
@@ -270,13 +323,15 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
         bad = affected_keys(errors, spans, text)
         if not bad and coverage.get("missing_func_keys"):
             bad = list(coverage["missing_func_keys"])
+        if not bad and metadata_check.get("func_keys"):
+            bad = list(metadata_check["func_keys"])
         if not bad:
             db.add_event(task_id, STAGE, "warn",
                          "compile errors not mapped to any function: %s" % [e.get("message") for e in errors][:3])
             break
 
         err_text = "\n".join((e.get("formatted") or e.get("message") or "") for e in errors)[:2000]
-        sigs_text = "\n".join("- " + sig for sig in collect_signatures(sources))
+        sigs_text = "\n".join("- " + sig for sig in collect_canonical_signatures(sources))
         for key in bad:
             row = by_key.get(key)
             if not row:
@@ -296,16 +351,23 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
                 content = ((resp.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
                 new_code = extract_code(content)
                 if new_code:
-                    validation_errors = validate_function_source(new_code)
+                    func = funcs_by_key.get(key) or {}
+                    norm_code, header, norm_errors = normalize_generated_function(new_code, func)
+                    validation_errors = list(norm_errors)
+                    validation_errors.extend(validate_function_source(norm_code))
+                    validation_errors.extend(validate_generated_function(norm_code, func))
                     if validation_errors:
                         db.add_event(task_id, STAGE, "warn",
                                      "repair rejected %s: %s" % (
                                          key, "; ".join(validation_errors)[:500]))
                         continue
-                    sources[key] = new_code
+                    sources[key] = norm_code
+                    if header:
+                        db.update_function_header(task_id, key, header)
+                        func["frozen_header"] = header
                     repairs = int(row.get("repairs") or 0) + 1
                     row["repairs"] = repairs
-                    db.save_function_source(task_id, key, new_code, repairs=repairs)
+                    db.save_function_source(task_id, key, norm_code, repairs=repairs)
             except Exception as exc:  # noqa: BLE001
                 db.add_event(task_id, STAGE, "error", "repair failed %s: %s" % (key, exc))
 
@@ -331,8 +393,10 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
             "compile_errors": [e.get("message") for e in errors][:5],
             "via_ir": bool(compile_res.get("via_ir")),
             "selector_coverage": coverage,
+            "abi_metadata_errors": metadata_check.get("errors") or [],
             "selector_routes": len(meta.get("routes") or []),
             "selector_parse_errors": meta.get("parse_errors") or [],
+            "event_declarations": len(meta.get("event_declarations") or []),
             "proxy": task.get("proxy"),
             "proxy_source": proxy_source,
             "analysis_code_hash": task.get("analysis_code_hash"),

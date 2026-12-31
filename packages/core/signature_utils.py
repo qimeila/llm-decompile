@@ -50,6 +50,18 @@ def _is_type_keyword(token: str) -> bool:
     } or bool(_TYPE_TOKEN_RE.match(t))
 
 
+
+
+def parameter_name(raw: str) -> Optional[str]:
+    """Return the variable/parameter name from a Solidity parameter item."""
+    s = _COMMENT_RE.sub(" ", raw or "").strip()
+    s = _STORAGE_RE.sub(" ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    tokens = s.split()
+    if len(tokens) >= 2 and _IDENT_RE.match(tokens[-1]) and not _is_type_keyword(tokens[-1]):
+        return tokens[-1]
+    return None
+
 def abi_type_from_param(raw: str) -> str:
     """Extract the canonical ABI type from a Solidity parameter/return item.
 
