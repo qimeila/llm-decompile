@@ -21,7 +21,10 @@ SYSTEM_PROMPT = """你是 Solidity 反编译专家。输入是一个 EVM 函数�
    - 状态修饰：payable | view | pure（可选，不能写 nonpayable）
    - 严禁把 nonpayable 当作函数关键字
    - 禁止使用 ABI 字段名 nonpayable；它只出现在 ABI JSON 中，不是 Solidity 关键字
-7. 输出必须是单个完整、可被 solc 编译的函数定义，使用 ```solidity ... ``` 代码块包裹。"""
+7. 函数名和参数类型必须严格沿用「目标函数」给出的签名/占位名，不要自行猜测或改名。
+   - 目标函数名为 `func_0x...` 时，保留这个占位名；聚合层会用 fallback selector dispatcher 保留原始 selector。
+   - 不要为了改变 selector 而改函数名或参数类型。
+8. 输出必须是单个完整、可被 solc 编译的函数定义，使用 ```solidity ... ``` 代码块包裹。"""
 
 
 def function_label(func: Dict[str, Any]) -> str:
@@ -78,6 +81,12 @@ def build_function_prompt(func: Dict[str, Any],
     head = "目标函数: %s  (%s)" % (label, visibility)
     if selector:
         head += "  selector=%s" % selector
+    param_types = [str(x) for x in (func.get("param_types") or []) if x]
+    if param_types:
+        head += "  参数原型=(%s)" % ",".join(param_types)
+    name_status = str(func.get("name_status") or "").lower()
+    if name_status in ("ambiguous", "unresolved"):
+        head += "  名称状态=%s" % name_status
     if label == "fallback()":
         head += "  [fallback 函数：请输出 `fallback() external ...` 形式，不要写 `function fallback()`]"
 

@@ -8,6 +8,14 @@ from typing import Any, Dict, List, Tuple
 from packages.core.db import Database
 from packages.core.llm import LlmGateway, extract_code
 from packages.core.prompts import SYSTEM_PROMPT, function_label
+from packages.core.dispatch import (
+    make_fallback_internal,
+    make_route,
+    parse_function,
+    render_fallback_router,
+    selector_coverage,
+)
+from packages.core.parsers.gigahorse import normalize_selector
 from packages.core.proxy import render_proxy_source
 from packages.core.solc import compile_source
 from packages.core.validation import validate_function_source
@@ -60,16 +68,79 @@ def collect_signatures(sources: Dict[str, str]) -> List[str]:
     return out
 
 
-def build_contract(functions: List[Dict[str, Any]],
-                   sources: Dict[str, str],
-                   proxy_source: str = "") -> Tuple[str, Dict[str, Tuple[int, int]]]:
-    """拼完整合约源码；返回 (text, {func_key: (start_offset, end_offset)})。"""
+def build_contract_with_meta(functions: List[Dict[str, Any]],
+                             sources: Dict[str, str],
+                             proxy_source: str = ""
+                             ) -> Tuple[str, Dict[str, Tuple[int, int]], Dict[str, Any]]:
+    """Assemble the contract and generate selector-preserving fallback routes.
+
+    A generated function whose name/parameter list does not reproduce the
+    original selector is converted to an internal function.  A single fallback
+    dispatcher then decodes calldata and calls it by the original ``msg.sig``.
+    This keeps trace/stateOverride dispatch valid even when a function name is
+    unknown.
+    """
+    transformed: Dict[str, str] = {}
+    routes: List[Dict[str, Any]] = []
+    route_selectors: List[str] = []
+    fallback_key = None
+    fallback_impl = None
+    parse_errors: List[Dict[str, Any]] = []
+
+    # First pass: decide which functions need fallback dispatch.
+    for func in functions:
+        key = func.get("func_key")
+        code = (sources.get(key) or "").strip()
+        if not key or not code:
+            continue
+        parsed = parse_function(code)
+        if not parsed:
+            if func.get("is_public"):
+                parse_errors.append({"func_key": key, "message": "unparseable public function"})
+            continue
+        if parsed.kind == "fallback":
+            fallback_key = key
+            continue
+        if parsed.kind == "receive":
+            continue
+
+        selector = normalize_selector(func.get("selector"))
+        if not (func.get("is_public") and selector and selector != "0x00000000"):
+            continue
+        actual = parsed.selector
+        if actual == selector:
+            continue
+
+        internal_source, route = make_route(func, code, parsed)
+        if not internal_source or not route:
+            parse_errors.append({"func_key": key,
+                                 "message": "cannot build fallback route for %s" % selector})
+            continue
+        transformed[key] = internal_source
+        if selector not in route_selectors:
+            routes.append(route)
+            route_selectors.append(selector)
+
+    # The original fallback body is preserved behind the generated dispatcher.
+    if routes and fallback_key:
+        fallback_code = (sources.get(fallback_key) or "").strip()
+        fallback_parsed = parse_function(fallback_code)
+        internal_fallback = make_fallback_internal(
+            fallback_code, fallback_parsed, name="_decompiled_fallback"
+        )
+        if internal_fallback:
+            transformed[fallback_key] = internal_fallback
+            fallback_impl = "_decompiled_fallback"
+        else:
+            parse_errors.append({"func_key": fallback_key,
+                                 "message": "cannot preserve original fallback"})
+
     parts: List[str] = [HEADER]
     pos = len(HEADER)
     spans: Dict[str, Tuple[int, int]] = {}
     for func in functions:
-        key = func["func_key"]
-        code = (sources.get(key) or "").strip()
+        key = func.get("func_key")
+        code = (transformed.get(key) or (sources.get(key) or "")).strip()
         if not code:
             continue
         title = "\n    // ---- %s | %s ----\n" % (function_label(func), key)
@@ -79,10 +150,30 @@ def build_contract(functions: List[Dict[str, Any]],
         parts.append(body)
         pos += len(title) + len(body)
         spans[key] = (start, pos)
+
+    router = render_fallback_router(routes, fallback_impl=fallback_impl)
+    if router:
+        parts.append("\n    // ---- selector fallback dispatcher ----\n")
+        parts.append("    " + router.replace("\n", "\n    ") + "\n")
     parts.append(FOOTER)
     if proxy_source.strip():
         parts.append("\n" + proxy_source.strip() + "\n")
-    return "".join(parts), spans
+
+    meta = {
+        "routes": routes,
+        "route_selectors": route_selectors,
+        "parse_errors": parse_errors,
+        "fallback_impl": fallback_impl,
+    }
+    return "".join(parts), spans, meta
+
+
+def build_contract(functions: List[Dict[str, Any]],
+                   sources: Dict[str, str],
+                   proxy_source: str = "") -> Tuple[str, Dict[str, Tuple[int, int]]]:
+    """Backward-compatible two-value wrapper."""
+    text, spans, _ = build_contract_with_meta(functions, sources, proxy_source=proxy_source)
+    return text, spans
 
 
 def failed_function_keys(rows: List[Dict[str, Any]]) -> List[str]:
@@ -153,18 +244,32 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
     gateway = LlmGateway(settings)
     text = ""
     compile_res: Dict[str, Any] = {"ok": False, "errors": [{"message": "not compiled"}], "abi": None}
+    meta: Dict[str, Any] = {}
+    coverage: Dict[str, Any] = {}
     repair_rounds = 0
 
     for attempt in range(MAX_REPAIR_ROUNDS + 1):
-        text, spans = build_contract(functions, sources, proxy_source=proxy_source)
+        text, spans, meta = build_contract_with_meta(functions, sources, proxy_source=proxy_source)
         compile_res = compile_source(text, contract_name=CONTRACT_NAME)
+        coverage = {}
         if compile_res.get("ok"):
-            break
+            coverage = selector_coverage(
+                functions, compile_res.get("abi"), meta.get("route_selectors") or []
+            )
+            if coverage.get("missing"):
+                compile_res["ok"] = False
+                compile_res["errors"] = list(compile_res.get("errors") or []) + [{
+                    "message": "missing selector coverage: %s" % ", ".join(coverage["missing"][:10]),
+                }]
+            else:
+                break
         if attempt >= MAX_REPAIR_ROUNDS:
             break
 
         errors = compile_res.get("errors") or []
         bad = affected_keys(errors, spans, text)
+        if not bad and coverage.get("missing_func_keys"):
+            bad = list(coverage["missing_func_keys"])
         if not bad:
             db.add_event(task_id, STAGE, "warn",
                          "compile errors not mapped to any function: %s" % [e.get("message") for e in errors][:3])
@@ -225,6 +330,9 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
             "functions": sum(1 for v in sources.values() if v),
             "compile_errors": [e.get("message") for e in errors][:5],
             "via_ir": bool(compile_res.get("via_ir")),
+            "selector_coverage": coverage,
+            "selector_routes": len(meta.get("routes") or []),
+            "selector_parse_errors": meta.get("parse_errors") or [],
             "proxy": task.get("proxy"),
             "proxy_source": proxy_source,
             "analysis_code_hash": task.get("analysis_code_hash"),
@@ -239,6 +347,12 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
                      "checkpoint rewind to llm: %s" % ", ".join(failed_keys[:10]))
     else:
         db.set_checkpoint(task_id, STAGE, 80)
+    db.add_event(task_id, STAGE, "info",
+                 "selector coverage: %d/%d (fallback routes=%d)" % (
+                     len((coverage or {}).get("original") or []) - len((coverage or {}).get("missing") or []),
+                     len((coverage or {}).get("original") or []),
+                     len(meta.get("routes") or [])),
+                 {"coverage": coverage})
     db.add_event(task_id, STAGE, "info",
                  "aggregate: compiled=%s functions=%d repairs=%d" % (
                      compiled, sum(1 for v in sources.values() if v), repair_rounds),

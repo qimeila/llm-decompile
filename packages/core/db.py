@@ -323,13 +323,17 @@ class Database:
                         continue
                     cur.execute(
                         """
-                        insert into public.signatures (task_id, selector, signature, args, source)
-                        values (%s, %s, %s, %s::jsonb, %s)
+                        insert into public.signatures
+                            (task_id, selector, signature, args, source, state_mutability)
+                        values (%s, %s, %s, %s::jsonb, %s, %s)
                         on conflict (task_id, selector, source) do update
-                        set signature = excluded.signature, args = excluded.args
+                        set signature = excluded.signature,
+                            args = excluded.args,
+                            state_mutability = excluded.state_mutability
                         """,
                         (task_id, row["selector"], row.get("signature"),
-                         json.dumps(row.get("args") or []), source),
+                         json.dumps(row.get("args") or []), source,
+                         row.get("state_mutability")),
                     )
 
     def replace_functions(self, task_id: str, rows: List[Dict[str, Any]],
@@ -353,6 +357,30 @@ class Database:
                          bool(row.get("is_public")), bool(row.get("is_inner")),
                          json.dumps(row.get("statements") or []), row.get("tac_text")),
                     )
+
+    def update_function_resolution(self, task_id: str, func_key: str,
+                                   name: Optional[str], name_status: Optional[str],
+                                   name_source: Optional[str], name_candidates: Any,
+                                   param_types: Any,
+                                   state_mutability: Optional[str]) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    update public.functions
+                    set name = %s,
+                        name_status = %s,
+                        name_source = %s,
+                        name_candidates = %s::jsonb,
+                        param_types = %s::jsonb,
+                        state_mutability = %s
+                    where task_id = %s and func_key = %s
+                    """,
+                    (name, name_status, name_source,
+                     json.dumps(name_candidates or [], ensure_ascii=False),
+                     json.dumps(param_types or [], ensure_ascii=False),
+                     state_mutability, task_id, func_key),
+                )
 
     def replace_call_edges(self, task_id: str, rows: List[Dict[str, Any]],
                            replace: bool = True) -> None:

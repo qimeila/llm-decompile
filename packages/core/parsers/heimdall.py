@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from packages.core.parsers.gigahorse import normalize_selector
+from packages.core.signature_utils import selector_from_signature
 
 
 def parse_abi(path: Path) -> List[Dict[str, Any]]:
@@ -22,11 +23,16 @@ def parse_abi(path: Path) -> List[Dict[str, Any]]:
         name = item.get("name") or ""
         args = [i.get("type") for i in (item.get("inputs") or []) if i.get("type")]
         selector = None
+        signature = None
         if name.startswith("Unresolved_"):
             selector = normalize_selector(name.split("_", 1)[1])
+        else:
+            signature = name + "(" + ",".join(args) + ")"
+            selector = selector_from_signature(signature)
         out.append({
             "selector": selector,
-            "signature": None if selector else (name + "(" + ",".join(args) + ")"),
+            "signature": signature,
             "args": args,
+            "state_mutability": item.get("stateMutability"),
         })
     return out

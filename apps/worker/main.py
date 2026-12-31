@@ -14,6 +14,7 @@ from apps.worker.stages.fetch_bytecode import NoCodeError, run_fetch_bytecode
 from apps.worker.stages.gigahorse import run_gigahorse
 from apps.worker.stages.heimdall import run_heimdall
 from apps.worker.stages.llm import run_llm
+from apps.worker.stages.resolve import run_resolve
 from apps.worker.stages.trace import run_trace
 from apps.worker.stages.validate import run_validate
 from packages.core.config import Settings, load_settings
@@ -84,7 +85,7 @@ class Worker:
             checkpoint = str(task.get("checkpoint_stage") or "fetch_bytecode")
             fetch_result = None
             if checkpoint in ("fetch_bytecode", "trace", "heimdall", "gigahorse",
-                              "assemble", "llm", "aggregate", "validate"):
+                              "resolve", "assemble", "llm", "aggregate", "validate"):
                 fetch_result = run_fetch_bytecode(self.db, self.rpc, task)
                 task.update({
                     "code_hash": fetch_result.code_hash,
@@ -102,7 +103,7 @@ class Worker:
                 return
 
             stage_order = ("fetch_bytecode", "trace", "heimdall", "gigahorse",
-                           "assemble", "llm", "aggregate", "validate")
+                           "resolve", "assemble", "llm", "aggregate", "validate")
             checkpoint_index = stage_order.index(checkpoint) if checkpoint in stage_order else 0
 
             # ---- M2: Tenderly trace 关键具体值 ----
@@ -138,16 +139,20 @@ class Worker:
                 log.info("task %s: cancelled before llm", task_id)
                 return
 
-            # ---- M2: prompt -> LLM -> aggregate/compile ----
+            # ---- selector -> ABI signature resolution ----
             if checkpoint_index <= 4:
-                run_assemble(self.db, task)
+                run_resolve(self.db, task)
+
+            # ---- M2: prompt -> LLM -> aggregate/compile ----
             if checkpoint_index <= 5:
+                run_assemble(self.db, task)
+            if checkpoint_index <= 6:
                 run_llm(self.db, self.settings, task)
             if self._task_cancelled(task_id):
                 log.info("task %s: cancelled after llm", task_id)
                 return
             aggregate_result = None
-            if checkpoint_index <= 6:
+            if checkpoint_index <= 7:
                 aggregate_result = run_aggregate(self.db, self.settings, task)
                 # On compile failure, keep the checkpoint at aggregate so a
                 # later attempt retries aggregate with existing LLM sources.
@@ -175,7 +180,7 @@ class Worker:
                 return
 
             # ---- M3: 语义验证（debug_traceCall + stateOverride） ----
-            if checkpoint_index <= 7:
+            if checkpoint_index <= 8:
                 run_validate(self.db, self.settings, task)
 
             self.db.mark_done(task_id, stage="validate", progress=100)
