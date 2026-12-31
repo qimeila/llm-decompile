@@ -171,3 +171,46 @@
   - [ ] 删除并轮换本地被 `.gitignore` 忽略的 `server.json` 中的明文 SSH 凭据
   - [ ] 对 `docs/environment-setup.md` 中的真实服务器 IP、端口、Supabase project ref 做脱敏处理
   - [ ] 确认生产凭据只通过环境变量/密钥管理注入，不进入仓库和日志
+
+---
+
+## 2026-12-31 复盘补充（失败任务 `1:0x35fa…8ac2` + token 限制）
+
+### 已验证的事实
+
+- 失败任务：EIP-1967 代理 → 实现 14,897 B；107 functions / 57 prompts；LLM 56/57（`0x751 initialize()` 被 **4096 max_tokens 截断**，`finish_reason=length`）
+- aggregate 每次都是 `compiled=False`（3 repair 轮 × 3 attempts，checkpoint 卡在 aggregate）：最终错误只剩
+  `Stack too deep`（`0x937 burnShares`）+ `missing function sources: 0x751`
+- 实测：同一 34 KB 源码 **加 `optimizer + viaIR` → 0 errors**；只加 optimizer 仍 stack too deep
+- 实测：网关接受任意 `max_tokens`（200000 也 200）；模型上下文 **1,048,576 tokens**；
+  prompt 1,212,005 tokens 时上游 400 `prompt is too long`
+- `max_tokens=4096` 是我们 `packages/core/llm.py` 的默认值（已修：`19fa577` 默认不传）
+
+### TODO
+
+- [ ] **solc：optimizer + viaIR 兜底**
+  - `compile_source` 默认 `optimizer{enabled:true,runs:200}`；报 `Stack too deep` 时自动用 `viaIR:true` 重编（已验证可解）
+  - 位置：`packages/core/solc.py`、`apps/worker/stages/aggregate.py`
+- [ ] **checkpoint 与失败函数解耦**
+  - aggregate 失败且存在 `source 为空 / error` 的函数时，checkpoint 回退 `llm`（或对这些 func_key 单独重跑 `run_llm`）
+  - 现在 attempt 2/3 从 `checkpoint=aggregate` 续跑，`run_llm` 被跳过 → `0x751` 永远空
+  - 位置：`apps/worker/main.py`、`apps/worker/stages/llm.py`、`packages/core/db.py`
+- [ ] **prompt 体积预算（上游 400 的原因）**
+  - `build_function_prompt` 的 `tac_text` 无上限 → 出现 `prompt is too long: 1212005 tokens > 1048576 maximum`
+  - 按 token 估算（≈ chars/4）限制总 prompt（如 200k）；超限按 block 截断 / 分块续写；记录 prompt_tokens
+  - 位置：`packages/core/prompts.py`、`apps/worker/stages/llm.py`
+- [ ] **attempt 之间换策略**
+  - attempt1 普通编译 → attempt2 viaIR → attempt3 重跑失败函数 / 分块；避免 3 次重复同一个 aggregate
+  - 位置：`apps/worker/main.py`、`apps/worker/stages/aggregate.py`
+- [ ] **`missing function sources` 纳入修复闭环**
+  - 现在是循环结束后合成的错误（无 sourceLocation）→ 永不触发修复；应在 aggregate 循环前检查并回退到 llm
+- [ ] **`finish_reason=length` 处理**
+  - 不设 max_tokens 后仍可能因上下文上限截断 → 记录 + 重试 / 分块
+- [ ] **stack too deep 的修复提示**
+  - 让 LLM 拆 internal helper / 减少局部变量（viaIR 之外的源码级修复）
+- [ ] **repair 前后 diff + 回滚**
+  - 同一函数连续失败说明 prompt 无效，应换策略；无改善的修复回滚
+- [ ] **token/耗时统计**
+  - `function_results` 已有 prompt_tokens / completion_tokens；补充耗时长、重试次数、失败率
+- [ ] **前置校验**
+  - 组装后如 prompt 超过上下文预算，提前告警/失败，而不是打上游 400
