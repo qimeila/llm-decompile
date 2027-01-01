@@ -71,10 +71,6 @@ def normalize_generated_function(source: str, func: Dict[str, Any]) -> Tuple[str
         code = apply_header(code, header)
     else:
         header = code[:parsed.brace_index].strip()
-    if func.get("is_public") and str(func.get("state_mutability") or "").lower() in (
-        "nonpayable", "view", "pure",
-    ):
-        code = strip_nonpayable_guards(code)
     return code, header, []
 
 

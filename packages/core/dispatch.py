@@ -353,11 +353,10 @@ def function_header_from_func(func: Dict[str, Any],
         for typ, loc, name in zip(target_args, locations, param_names)
     )
 
-    meta_returns = [canonical_abi_type(x) for x in (func.get("output_types") or []) if x]
-    if meta_returns and (not parsed.returns or len(meta_returns) == len(parsed.returns)):
-        target_returns = meta_returns
-    else:
-        target_returns = list(parsed.returns)
+    # Heimdall's output/mutability inference is heuristic and frequently wrong
+    # on unverified bytecode.  Outputs and mutability therefore come from the
+    # generated function header; name/input types are the hard ABI contract.
+    target_returns = list(parsed.returns)
 
     return_names = parsed.return_names
     if len(return_names) != len(target_returns):
@@ -373,9 +372,7 @@ def function_header_from_func(func: Dict[str, Any],
             parts.append("%s %s" % (rendered, name) if name else rendered)
         returns = " returns (%s)" % ", ".join(parts)
 
-    state_mutability = str(func.get("state_mutability") or "").lower()
-    if state_mutability not in ("payable", "view", "pure", "nonpayable"):
-        state_mutability = parsed.mutability
+    state_mutability = parsed.mutability
     if not is_public and state_mutability == "payable":
         state_mutability = "nonpayable"
     mut = "" if state_mutability in ("", "nonpayable") else " " + state_mutability
@@ -502,6 +499,7 @@ def abi_metadata_check(functions: List[Dict[str, Any]], abi: Any) -> Dict[str, A
             if sel:
                 by_selector[sel] = item
     errors: List[Dict[str, Any]] = []
+    warnings: List[Dict[str, Any]] = []
     for func in functions:
         if not func.get("is_public"):
             continue
@@ -526,7 +524,7 @@ def abi_metadata_check(functions: List[Dict[str, Any]], abi: Any) -> Dict[str, A
         expected_outputs = [canonical_abi_type(x) for x in (func.get("output_types") or [])]
         actual_outputs = [abi_type_from_abi_item(x) for x in (item.get("outputs") or [])]
         if expected_outputs and expected_outputs != actual_outputs:
-            errors.append({
+            warnings.append({
                 "func_key": func.get("func_key"),
                 "field": "outputs",
                 "expected": expected_outputs,
@@ -535,13 +533,17 @@ def abi_metadata_check(functions: List[Dict[str, Any]], abi: Any) -> Dict[str, A
         expected_mut = str(func.get("state_mutability") or "").lower()
         actual_mut = str(item.get("stateMutability") or "").lower()
         if expected_mut and expected_mut != actual_mut:
-            errors.append({
+            warnings.append({
                 "func_key": func.get("func_key"),
                 "field": "stateMutability",
                 "expected": expected_mut,
                 "actual": actual_mut,
             })
-    return {"errors": errors, "func_keys": sorted({str(e["func_key"]) for e in errors})}
+    return {
+        "errors": errors,
+        "warnings": warnings,
+        "func_keys": sorted({str(e["func_key"]) for e in errors}),
+    }
 
 
 def event_declarations(functions: List[Dict[str, Any]]) -> List[str]:

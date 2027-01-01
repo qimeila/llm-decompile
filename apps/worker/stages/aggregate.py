@@ -394,6 +394,7 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
             "via_ir": bool(compile_res.get("via_ir")),
             "selector_coverage": coverage,
             "abi_metadata_errors": metadata_check.get("errors") or [],
+            "abi_metadata_warnings": metadata_check.get("warnings") or [],
             "selector_routes": len(meta.get("routes") or []),
             "selector_parse_errors": meta.get("parse_errors") or [],
             "event_declarations": len(meta.get("event_declarations") or []),

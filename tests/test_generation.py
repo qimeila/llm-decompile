@@ -33,8 +33,7 @@ def test_normalize_public_header_and_role_inversion():
     }'''
     out, header, errors = normalize_generated_function(source, func)
     assert errors == []
-    assert header == "function recoverETH(address to, uint256 amount) public"
-    assert "public payable" not in out
+    assert header == "function recoverETH(address to, uint256 amount) public payable"
     assert "if (!ok)" in out
     assert "if (ok)" not in out
 
@@ -52,8 +51,8 @@ def test_normalize_public_name_from_abi_metadata():
     source = "function wrong(address spender, uint256 amount) public payable returns (bool) { return true; }"
     out, header, errors = normalize_generated_function(source, func)
     assert errors == []
-    assert header == "function approve(address spender, uint256 amount) public returns (bool)"
-    assert out.startswith("function approve(address spender, uint256 amount) public returns (bool)")
+    assert header == "function approve(address spender, uint256 amount) public payable returns (bool)"
+    assert out.startswith("function approve(address spender, uint256 amount) public payable returns (bool)")
 
 
 def test_event_logs_required_when_tac_has_logs():
@@ -146,7 +145,7 @@ def test_aggregate_rewrites_public_header_before_selector_routing():
     }
     source = "function wrong(address spender, uint256 amount) public payable returns (bool) { return true; }"
     text, spans, meta = build_contract_with_meta([func], {"0x388": source})
-    assert "function approve(address spender, uint256 amount) public returns (bool)" in text
+    assert "function approve(address spender, uint256 amount) public payable returns (bool)" in text
     assert meta["route_selectors"] == []
 
 
@@ -169,8 +168,9 @@ def test_abi_metadata_check():
     assert abi_metadata_check([func], abi)["errors"] == []
     bad_abi = [{"type": "function", "name": "decimals", "inputs": [],
                 "outputs": [{"type": "uint256"}], "stateMutability": "view"}]
-    errors = abi_metadata_check([func], bad_abi)["errors"]
-    assert {e["field"] for e in errors} == {"outputs", "stateMutability"}
+    result = abi_metadata_check([func], bad_abi)
+    assert result["errors"] == []
+    assert {e["field"] for e in result["warnings"]} == {"outputs", "stateMutability"}
 
 
 def test_aggregate_generates_event_declarations_from_tac():
@@ -192,12 +192,12 @@ def test_aggregate_generates_event_declarations_from_tac():
     assert meta["event_declarations"]
 
 
-def test_nonpayable_header_strips_body_msg_value_guard():
+def test_unreliable_mutability_hint_does_not_rewrite_generated_header():
     func = {"func_key": "0x1", "name": "f()", "selector": "0x00000000",
             "is_public": True, "param_types": [], "output_types": [],
-            "state_mutability": "nonpayable"}
+            "state_mutability": "pure"}
     source = "function f() public payable { require(msg.value == 0); return; }"
     out, header, errors = normalize_generated_function(source, func)
     assert errors == []
-    assert header == "function f() public"
-    assert "msg.value" not in out
+    assert header == "function f() public payable"
+    assert "msg.value" in out

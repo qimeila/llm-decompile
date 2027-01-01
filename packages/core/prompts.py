@@ -99,12 +99,9 @@ def build_function_prompt(func: Dict[str, Any],
     param_types = [str(x) for x in (func.get("param_types") or []) if x]
     if param_types:
         head += "  参数原型=(%s)" % ",".join(param_types)
-    output_types = [str(x) for x in (func.get("output_types") or []) if x]
-    if output_types:
-        head += "  返回原型=(%s)" % ",".join(output_types)
-    state_mutability = str(func.get("state_mutability") or "").strip()
-    if state_mutability:
-        head += "  状态修饰=%s" % state_mutability
+    # NOTE: Heimdall output/mutability inference is heuristic on unverified
+    # bytecode (it can say pure for a function that reads state).  Do not feed
+    # those unreliable fields to the LLM as authoritative signature facts.
     frozen_header = str(func.get("frozen_header") or "").strip()
     if frozen_header:
         head += "\n固定签名: %s" % frozen_header
