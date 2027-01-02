@@ -23,6 +23,11 @@ _NONPAYABLE_IF_RE = re.compile(
     r"\bif\s*\(\s*msg\.value\s*!=\s*0\s*\)\s*"
     r"(?:\{\s*revert\s*\(\s*\)\s*;\s*\}|revert\s*\(\s*\)\s*;)"
 )
+_NONPAYABLE_ASM_IF_RE = re.compile(
+    r"\bif\s*\(\s*msg\.value\s*!=\s*0\s*\)\s*"
+    r"\{\s*assembly\s*\{\s*revert\s*\([^;{}]*\)\s*;?\s*\}\s*\}",
+    re.S,
+)
 _TLOAD_RE = re.compile(r"\b_tload\s*\(")
 _TSTORE_RELEASE_RE = re.compile(r"\b_tstore\s*\([^,]+,\s*(?:0|uint256\(0\))\s*\)")
 _CHAINID_NOT_MAINNET_RE = re.compile(r"block\.chainid\s*!=\s*1")
@@ -41,6 +46,7 @@ def _event_logs(func: Dict[str, Any]) -> List[Any]:
 def strip_nonpayable_guards(source: str) -> str:
     """Remove body-level msg.value guards made redundant by a nonpayable header."""
     source = _NONPAYABLE_REQUIRE_RE.sub("/* ABI-enforced value guard */", source)
+    source = _NONPAYABLE_ASM_IF_RE.sub("/* ABI-enforced value guard */", source)
     source = _NONPAYABLE_IF_RE.sub("/* ABI-enforced value guard */", source)
     return source
 

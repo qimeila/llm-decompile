@@ -249,6 +249,24 @@ def test_nonpayable_guard_strip_comment_is_valid():
     assert validate_function_source(out) == []
 
 
+def test_nonpayable_assembly_guard_is_removed():
+    from packages.core.generation import strip_nonpayable_guards
+    from packages.core.validation import validate_function_source
+
+    source = """function transferFrom(address from, address to, uint256 amount) public returns (bool) {
+        if (msg.value != 0) {
+            assembly {
+                revert(0x00, 0x00)
+            }
+        }
+        return true;
+    }"""
+    out = strip_nonpayable_guards(source)
+    assert "msg.value" not in out
+    assert "revert(0x00, 0x00)" not in out
+    assert validate_function_source(out) == []
+
+
 def test_reentrancy_template_replaces_inline_solady_guard():
     from packages.core.templates import apply_reentrancy_template
 
