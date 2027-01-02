@@ -100,7 +100,9 @@ def build_function_prompt(func: Dict[str, Any],
     if param_types:
         head += "  参数原型=(%s)" % ",".join(param_types)
     mutability = str(func.get("state_mutability") or "").strip().lower()
-    if mutability in ("payable", "nonpayable", "view", "pure"):
+    if mutability == "nonpayable":
+        head += "  mutability=nonpayable (ABI 值；Solidity 函数头不要写 nonpayable 或 payable)"
+    elif mutability in ("payable", "view", "pure"):
         head += "  mutability=%s" % mutability
     # NOTE: Heimdall output/mutability inference is heuristic on unverified
     # bytecode (it can say pure for a function that reads state).  Do not feed

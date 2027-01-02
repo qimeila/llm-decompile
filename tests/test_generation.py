@@ -56,6 +56,23 @@ def test_normalize_public_name_from_abi_metadata():
     assert out.startswith("function approve(address spender, uint256 amount) public returns (bool)")
 
 
+def test_normalize_removes_echoed_nonpayable_keyword():
+    func = {
+        "func_key": "0x1",
+        "name": "f()",
+        "selector": "0x00000000",
+        "is_public": True,
+        "param_types": [],
+        "output_types": [],
+        "state_mutability": "nonpayable",
+    }
+    source = "function f() public nonpayable { return; }"
+    out, header, errors = normalize_generated_function(source, func)
+    assert errors == []
+    assert header == "function f() public"
+    assert "nonpayable" not in out
+
+
 def test_event_logs_required_when_tac_has_logs():
     func = {"func_key": "0x57", "is_public": True, "event_logs": [{"op": "LOG1"}]}
     missing = validate_generated_function("function f() public {}", func)

@@ -15,6 +15,7 @@ from packages.core.signature_utils import parse_signature
 from packages.core.templates import apply_reentrancy_template
 
 _LOG_EMIT_RE = re.compile(r"\bemit\s+[A-Za-z_$]|\blog[0-4]\s*\(")
+_NONPAYABLE_KEYWORD_RE = re.compile(r"\bnonpayable\b")
 _NONPAYABLE_REQUIRE_RE = re.compile(
     r"\brequire\s*\(\s*msg\.value\s*==\s*0\s*(?:,[^;]*)?\)\s*;"
 )
@@ -79,6 +80,11 @@ def normalize_generated_function(source: str, func: Dict[str, Any],
         return source, None, []
 
     code = normalize_role_checks(source)
+    # ABI JSON uses "nonpayable", but Solidity has no such keyword.  Some LLM
+    # responses echo it into the function header even though the prompt says
+    # to omit it; remove the token before parsing so a harmless wording error
+    # cannot abort an otherwise valid function.
+    code = _NONPAYABLE_KEYWORD_RE.sub("", code)
     parsed = parse_function(code)
     if not parsed:
         return code, None, ["no function declaration found"]
