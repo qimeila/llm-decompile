@@ -8,6 +8,7 @@ _FUNC_RE = re.compile(r"\bfunction\s+[A-Za-z_]\w*\s*\(")
 _FALLBACK_RE = re.compile(r"\bfallback\s*\(")
 _RECEIVE_RE = re.compile(r"\breceive\s*\(")
 _ILLEGAL_KEYWORDS = re.compile(r"\bnonpayable\b")
+_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 _VISIBILITY_RE = re.compile(r"\b(public|external|internal|private)\b")
 _MUTABILITY_RE = re.compile(r"\b(payable|view|pure)\b")
 
@@ -18,19 +19,24 @@ def validate_function_source(code: str) -> List[str]:
     if not code or not code.strip():
         return ["empty source"]
 
-    if not (_FUNC_RE.search(code) or _FALLBACK_RE.search(code) or _RECEIVE_RE.search(code)):
+    # Comments may legitimately mention ABI-only words such as "nonpayable"
+    # or contain braces/parentheses; run deterministic checks on code only.
+    code_only = _COMMENT_RE.sub(" ", code)
+
+    if not (_FUNC_RE.search(code_only) or _FALLBACK_RE.search(code_only)
+            or _RECEIVE_RE.search(code_only)):
         errors.append("no Solidity function/fallback/receive definition found")
-    if _ILLEGAL_KEYWORDS.search(code):
+    if _ILLEGAL_KEYWORDS.search(code_only):
         errors.append("illegal Solidity keyword nonpayable (use payable/view/pure or omit it)")
-    if re.search(r"\btload\s*\(", code) and "assembly" not in code:
+    if re.search(r"\btload\s*\(", code_only) and "assembly" not in code_only:
         errors.append("tload must be called via assembly or _tload helper")
-    if re.search(r"\btstore\s*\(", code) and "assembly" not in code:
+    if re.search(r"\btstore\s*\(", code_only) and "assembly" not in code_only:
         errors.append("tstore must be called via assembly or _tstore helper")
 
     # Balance check catches many truncated responses before solc.
-    if code.count("{") != code.count("}"):
+    if code_only.count("{") != code_only.count("}"):
         errors.append("unbalanced braces in generated function")
-    if code.count("(") != code.count(")"):
+    if code_only.count("(") != code_only.count(")"):
         errors.append("unbalanced parentheses in generated function")
 
     # Visibility/mutability sanity for each function signature line.

@@ -40,8 +40,8 @@ def _event_logs(func: Dict[str, Any]) -> List[Any]:
 
 def strip_nonpayable_guards(source: str) -> str:
     """Remove body-level msg.value guards made redundant by a nonpayable header."""
-    source = _NONPAYABLE_REQUIRE_RE.sub("/* nonpayable guard enforced by ABI */", source)
-    source = _NONPAYABLE_IF_RE.sub("/* nonpayable guard enforced by ABI */", source)
+    source = _NONPAYABLE_REQUIRE_RE.sub("/* ABI-enforced value guard */", source)
+    source = _NONPAYABLE_IF_RE.sub("/* ABI-enforced value guard */", source)
     return source
 
 

@@ -238,6 +238,17 @@ def test_inferred_mutability_rewrites_generated_header_and_removes_redundant_gua
     assert "msg.value" not in out
 
 
+def test_nonpayable_guard_strip_comment_is_valid():
+    from packages.core.generation import strip_nonpayable_guards
+    from packages.core.validation import validate_function_source
+
+    out = strip_nonpayable_guards(
+        "function f() public { require(msg.value == 0); return; }"
+    )
+    assert "nonpayable" not in out
+    assert validate_function_source(out) == []
+
+
 def test_reentrancy_template_replaces_inline_solady_guard():
     from packages.core.templates import apply_reentrancy_template
 

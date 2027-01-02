@@ -121,6 +121,14 @@ def test_validation_rejects_nonpayable_and_empty():
     ) == []
 
 
+def test_validation_ignores_keywords_in_comments():
+    from packages.core.validation import validate_function_source
+    assert validate_function_source(
+        "// ABI says nonpayable but this is only a comment\n"
+        "function f() public { /* nonpayable */ return; }"
+    ) == []
+
+
 def test_affected_keys_converts_utf8_byte_offsets():
     from apps.worker.stages.aggregate import affected_keys
 
