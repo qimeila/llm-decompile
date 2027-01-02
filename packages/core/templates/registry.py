@@ -225,10 +225,14 @@ def apply_reentrancy_template(source: str) -> Tuple[str, Optional[TemplateMatch]
     identifiable (guard slot or TLOAD/TSTORE + chainid). Unrecognized patterns
     are left untouched.
     """
-    if not source or "_tload" not in source and "_tstore" not in source:
+    if not source:
         return source, None
     parsed = parse_function(source)
     if not parsed or parsed.kind != "function" or parsed.mutability in ("view", "pure"):
+        return source, None
+    has_transient = "_tload" in source or "_tstore" in source
+    has_guard_slot = "0x8000000000ab143c06" in source.lower()
+    if not has_transient and not has_guard_slot:
         return source, None
     close = _find_matching(source, parsed.brace_index)
     if close < 0:
@@ -236,20 +240,28 @@ def apply_reentrancy_template(source: str) -> Tuple[str, Optional[TemplateMatch]
     body = source[parsed.brace_index + 1:close]
     blocks = _find_top_level_if_blocks(body)
     guard_blocks = [(a, b) for a, b in blocks if _is_guard_block(body[a:b])]
-    if not guard_blocks:
+    # A function that declares the Solady guard slot but whose LLM output
+    # omitted the inline guard still needs the vendored modifier.  This is
+    # common when the model preserves the slot constant but drops the
+    # transient TLOAD/TSTORE block.  Do not guess when neither the slot nor
+    # TLOAD/TSTORE is present.
+    if not guard_blocks and not has_guard_slot:
         return source, None
     new_body = body
     for a, b in sorted(guard_blocks, reverse=True):
         new_body = new_body[:a] + new_body[b:]
     header = _add_modifier(source[:parsed.brace_index])
     new_source = header + " {" + new_body + "}" + source[close + 1:]
+    evidence = ["guard_slot"]
+    if has_transient:
+        evidence.append("tload_tstore")
     match = TemplateMatch(
         template_id="solady.reentrancy_guard_transient.v1",
         kind="reentrancy_guard",
         upstream="Solady",
         version="ReentrancyGuardTransient",
         license="MIT",
-        evidence=("guard_slot", "tload_tstore"),
+        evidence=tuple(evidence),
         removed_blocks=len(guard_blocks),
     )
     log.info("template applied: %s source=reentrancy_guard removed_blocks=%d",

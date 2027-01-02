@@ -267,6 +267,19 @@ def test_nonpayable_assembly_guard_is_removed():
     assert validate_function_source(out) == []
 
 
+def test_reentrancy_template_applies_from_guard_slot_declaration():
+    from packages.core.templates import apply_reentrancy_template
+
+    source = """function f(uint256 x) public {
+        uint256 guardSlot = 0x8000000000ab143c06;
+        x = x + 1;
+    }"""
+    out, match = apply_reentrancy_template(source)
+    assert match is not None
+    assert "public nonReentrant" in out
+    assert "guardSlot" in out
+
+
 def test_reentrancy_template_replaces_inline_solady_guard():
     from packages.core.templates import apply_reentrancy_template
 
