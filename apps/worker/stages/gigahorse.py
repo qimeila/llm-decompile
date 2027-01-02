@@ -54,12 +54,17 @@ def run_gigahorse(db: Database, task: Dict[str, Any], workdir: Path,
     db.replace_signatures(task_id, "gigahorse", parsed["signatures"], replace=replace)
     db.set_checkpoint(task_id, STAGE, 50)
     db.update_stage(task_id, STAGE, 50)
+    event_logs = [log for func in parsed["functions"] for log in (func.get("event_logs") or [])]
+    unresolved_events = sum(1 for log in event_logs if not log.get("signature"))
     db.add_event(task_id, STAGE, "info",
-                 "gigahorse: %d functions, %d call edges, %d signatures" % (
-                     len(parsed["functions"]), len(parsed["call_edges"]), len(parsed["signatures"])),
+                 "gigahorse: %d functions, %d call edges, %d signatures, %d event logs (%d unresolved)" % (
+                     len(parsed["functions"]), len(parsed["call_edges"]),
+                     len(parsed["signatures"]), len(event_logs), unresolved_events),
                  {"functions": len(parsed["functions"]),
                   "call_edges": len(parsed["call_edges"]),
-                  "signatures": len(parsed["signatures"])})
+                  "signatures": len(parsed["signatures"]),
+                  "event_logs": len(event_logs),
+                  "event_logs_unresolved": unresolved_events})
     log.info("task %s: gigahorse %d functions, %d edges", task_id,
              len(parsed["functions"]), len(parsed["call_edges"]))
     return parsed

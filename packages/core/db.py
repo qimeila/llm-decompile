@@ -392,6 +392,40 @@ class Database:
                      task_id, func_key),
                 )
 
+    def update_function_mutability(self, task_id: str, func_key: str,
+                                   state_mutability: Optional[str],
+                                   source: Optional[str],
+                                   confidence: Optional[str],
+                                   evidence: Any = None) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    update public.functions
+                    set state_mutability = %s,
+                        mutability_source = %s,
+                        mutability_confidence = %s,
+                        mutability_evidence = %s::jsonb
+                    where task_id = %s and func_key = %s
+                    """,
+                    (state_mutability, source, confidence,
+                     json.dumps(evidence or [], ensure_ascii=False),
+                     task_id, func_key),
+                )
+
+    def update_function_event_logs(self, task_id: str, func_key: str,
+                                   event_logs: Any) -> None:
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    update public.functions
+                    set event_logs = %s::jsonb
+                    where task_id = %s and func_key = %s
+                    """,
+                    (json.dumps(event_logs or [], ensure_ascii=False), task_id, func_key),
+                )
+
     def update_function_header(self, task_id: str, func_key: str,
                                header: Optional[str]) -> None:
         with self.connection() as conn:

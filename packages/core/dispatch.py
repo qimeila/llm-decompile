@@ -353,9 +353,9 @@ def function_header_from_func(func: Dict[str, Any],
         for typ, loc, name in zip(target_args, locations, param_names)
     )
 
-    # Heimdall's output/mutability inference is heuristic and frequently wrong
-    # on unverified bytecode.  Outputs and mutability therefore come from the
-    # generated function header; name/input types are the hard ABI contract.
+    # Output types remain derived from the generated function header (the
+    # resolver only stores Heimdall output hints).  Mutability is handled
+    # below from deterministic TAC/call-graph metadata when available.
     target_returns = list(parsed.returns)
 
     return_names = parsed.return_names
@@ -372,7 +372,11 @@ def function_header_from_func(func: Dict[str, Any],
             parts.append("%s %s" % (rendered, name) if name else rendered)
         returns = " returns (%s)" % ", ".join(parts)
 
-    state_mutability = parsed.mutability
+    # The mutability inferred from TAC/call graph is authoritative when it is
+    # present.  LLM output is only used as a fallback for old/embedded rows
+    # that have no deterministic inference yet.
+    raw_state = str(func.get("state_mutability") or "").strip().lower()
+    state_mutability = raw_state if raw_state in ("payable", "view", "pure", "nonpayable") else parsed.mutability
     if not is_public and state_mutability == "payable":
         state_mutability = "nonpayable"
     mut = "" if state_mutability in ("", "nonpayable") else " " + state_mutability
@@ -533,12 +537,28 @@ def abi_metadata_check(functions: List[Dict[str, Any]], abi: Any) -> Dict[str, A
         expected_mut = str(func.get("state_mutability") or "").lower()
         actual_mut = str(item.get("stateMutability") or "").lower()
         if expected_mut and expected_mut != actual_mut:
-            warnings.append({
+            mismatch = {
                 "func_key": func.get("func_key"),
                 "field": "stateMutability",
                 "expected": expected_mut,
                 "actual": actual_mut,
-            })
+                "source": func.get("mutability_source"),
+                "confidence": func.get("mutability_confidence"),
+            }
+            # A mismatch against high/medium-confidence TAC inference means
+            # the generated header escaped the mutability lock.  Treat it as
+            # an error so aggregate can repair the affected function.  Weak
+            # Heimdall/legacy hints remain warnings.
+            source = str(func.get("mutability_source") or "").lower()
+            confidence = str(func.get("mutability_confidence") or "").lower()
+            authoritative = (
+                ("static" in source or "trace" in source)
+                and confidence in ("high", "medium")
+            )
+            if authoritative:
+                errors.append(mismatch)
+            else:
+                warnings.append(mismatch)
     return {
         "errors": errors,
         "warnings": warnings,

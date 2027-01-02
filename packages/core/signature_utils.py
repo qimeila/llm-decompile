@@ -101,6 +101,19 @@ def canonical_abi_type(raw: str) -> str:
     return s
 
 
+
+
+def normalize_topic(value: Any) -> Optional[str]:
+    """Normalise a 32-byte event topic to lowercase ``0x`` + 64 hex chars."""
+    if value is None:
+        return None
+    raw = str(value).strip().lower()
+    if raw.startswith("0x"):
+        raw = raw[2:]
+    if not raw or not re.fullmatch(r"[0-9a-f]+", raw) or len(raw) > 64:
+        return None
+    return "0x" + raw.rjust(64, "0")
+
 def abi_type_from_abi_item(item: Dict[str, Any]) -> str:
     """Canonical ABI type from an ABI JSON input/output item."""
     t = str(item.get("type") or "")

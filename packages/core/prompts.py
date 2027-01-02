@@ -23,7 +23,7 @@ SYSTEM_PROMPT = """你是 Solidity 反编译专家。输入是一个 EVM 函数�
    - 状态修饰：payable | view | pure（可选，不能写 nonpayable）
    - 严禁把 nonpayable 当作函数关键字
    - 禁止使用 ABI 字段名 nonpayable；它只出现在 ABI JSON 中，不是 Solidity 关键字
-7. 函数名、参数类型、返回类型和状态修饰必须严格沿用目标函数元数据，不要自行猜测或改名。
+7. 函数名、参数类型、返回类型和状态修饰必须严格沿用目标函数元数据，不要自行猜测或改名；目标 mutability=nonpayable 时，Solidity 函数头中省略该关键字，不要写 payable。
    - 目标函数名为 `func_0x...` 时，保留这个占位名；聚合层会用 fallback selector dispatcher 保留原始 selector。
    - 不要为了改变 selector 而改函数名或参数类型。
 8. 权限检查中，role registry 的 `staticcall` 返回成功表示调用者已授权。必须使用 `if (!ok) revert(...)`，绝不能写成 `if (ok) revert(...)`。
@@ -99,6 +99,9 @@ def build_function_prompt(func: Dict[str, Any],
     param_types = [str(x) for x in (func.get("param_types") or []) if x]
     if param_types:
         head += "  参数原型=(%s)" % ",".join(param_types)
+    mutability = str(func.get("state_mutability") or "").strip().lower()
+    if mutability in ("payable", "nonpayable", "view", "pure"):
+        head += "  mutability=%s" % mutability
     # NOTE: Heimdall output/mutability inference is heuristic on unverified
     # bytecode (it can say pure for a function that reads state).  Do not feed
     # those unreliable fields to the LLM as authoritative signature facts.

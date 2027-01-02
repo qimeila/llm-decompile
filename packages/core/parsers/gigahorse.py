@@ -20,6 +20,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from packages.core.signature_utils import normalize_topic
+
 
 def _rows(path: Path, ncols: int) -> List[Tuple[str, ...]]:
     if not path.exists():
@@ -159,11 +161,11 @@ def parse(out_dir: Path) -> Dict[str, Any]:
         nxt[stmt].append(n)
 
     values: Dict[str, str] = {v: val for v, val in _rows(out_dir / "TAC_Variable_Value.csv", 2)}
-    event_signatures = {
-        topic.lower(): name
-        for topic, name in _rows(out_dir / "EventSignatureInContract.csv", 2)
-        if topic and name
-    }
+    event_signatures = {}
+    for topic, name in _rows(out_dir / "EventSignatureInContract.csv", 2):
+        norm = normalize_topic(topic)
+        if norm and name:
+            event_signatures[norm] = name
     block_heads: Dict[str, str] = {b: s for b, s in _rows(out_dir / "TAC_Block_Head.csv", 2)}
     block_gas: Dict[str, str] = {b: g for b, g in _rows(out_dir / "TAC_Block_Gas.csv", 2)}
 
@@ -201,13 +203,23 @@ def parse(out_dir: Path) -> Dict[str, Any]:
                     {"index": i, "var": v, "value": values.get(v)}
                     for i, v in sorted(uses.get(stmt, []))
                 ]
-                topic0 = next(
+                raw_topic0 = next(
                     (u.get("value") for u in use_rows if u.get("index") == 2), None
                 )
+                topic0 = normalize_topic(raw_topic0)
+                signature = event_signatures.get(topic0) if topic0 else None
                 event_logs.append({
                     "stmt": stmt,
                     "op": op_name,
-                    "signature": event_signatures.get(str(topic0 or "").lower()),
+                    "topic0": topic0,
+                    "topics": [
+                        normalize_topic(u.get("value"))
+                        for u in use_rows
+                        if int(u.get("index") or 0) >= 2 and u.get("value")
+                    ],
+                    "signature": signature,
+                    "signature_source": "gigahorse" if signature else None,
+                    "signature_status": "resolved" if signature else "unresolved",
                     "uses": use_rows,
                 })
 

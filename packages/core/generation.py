@@ -44,6 +44,30 @@ def strip_nonpayable_guards(source: str) -> str:
     return source
 
 
+def _target_mutability(func: Dict[str, Any]) -> Optional[str]:
+    value = str(func.get("state_mutability") or "").strip().lower()
+    return value if value in ("payable", "nonpayable", "view", "pure") else None
+
+
+def _apply_entry_mutability(code: str, func: Dict[str, Any]) -> str:
+    """Lock fallback/receive payable semantics to the inferred mutability."""
+    parsed = parse_function(code)
+    if not parsed or parsed.kind not in ("fallback", "receive"):
+        return code
+    target = _target_mutability(func)
+    if parsed.kind == "receive":
+        target = "payable"
+    if target not in ("payable", "nonpayable", "view", "pure"):
+        return code
+    header = code[parsed.entry_start:parsed.brace_index]
+    header = re.sub(r"\bpayable\b", " ", header).rstrip()
+    if target == "payable":
+        header += " payable"
+    elif target in ("view", "pure"):
+        header += " " + target
+    return code[:parsed.entry_start] + header + code[parsed.brace_index:]
+
+
 def normalize_generated_function(source: str, func: Dict[str, Any],
                                  template_matches: Optional[List[Dict[str, Any]]] = None
                                  ) -> Tuple[str, Optional[str], List[str]]:
@@ -59,10 +83,24 @@ def normalize_generated_function(source: str, func: Dict[str, Any],
     if not parsed:
         return code, None, ["no function declaration found"]
 
+    if parsed.kind in ("fallback", "receive"):
+        code = _apply_entry_mutability(code, func)
+        parsed = parse_function(code)
+        header = code[:parsed.brace_index].strip() if parsed else None
+        return code, header, []
+
     if parsed.kind != "function":
         return code, None, []
 
     header = str(func.get("frozen_header") or "").strip() or None
+    # A deterministic state_mutability is authoritative.  Rebuild the header
+    # from metadata so a frozen/LLM header cannot silently keep an old
+    # payable/view/pure keyword after the mutability stage has run.
+    target_mut = _target_mutability(func)
+    if target_mut:
+        rebuilt = function_header_from_func(func, parsed)
+        if rebuilt is not None:
+            header = rebuilt
     if not header:
         header = function_header_from_func(func, parsed)
         if header is None and func.get("is_public"):
@@ -74,6 +112,12 @@ def normalize_generated_function(source: str, func: Dict[str, Any],
         code = apply_header(code, header)
     else:
         header = code[:parsed.brace_index].strip()
+
+    # For non-payable functions solc already emits the CALLVALUE guard.  Keep
+    # generated bodies free of redundant msg.value guards so the frozen header
+    # and body cannot disagree about value handling.
+    if target_mut in ("nonpayable", "view", "pure"):
+        code = strip_nonpayable_guards(code)
 
     code, template_match = apply_reentrancy_template(code)
     if template_match:
