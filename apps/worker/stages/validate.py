@@ -147,7 +147,10 @@ def _repair_failed(db: Database, gateway: LlmGateway, task_id: str,
                 raw_code = extract_code(content)
                 if raw_code:
                     func = by_key.get(fk) or {}
-                    new_code, header, norm_errors = normalize_generated_function(raw_code, func)
+                    template_matches: List[Dict[str, Any]] = []
+                    new_code, header, norm_errors = normalize_generated_function(
+                        raw_code, func, template_matches=template_matches
+                    )
                     validation_errors = list(norm_errors)
                     validation_errors.extend(validate_function_source(new_code))
                     validation_errors.extend(validate_generated_function(new_code, func))
@@ -156,6 +159,10 @@ def _repair_failed(db: Database, gateway: LlmGateway, task_id: str,
                                      "validate repair rejected %s: %s" % (
                                          fk, "; ".join(validation_errors)[:500]))
                         continue
+                    for match in template_matches:
+                        db.add_event(task_id, STAGE, "info",
+                                     "validate repair template: %s" % match.get("template_id"),
+                                     {"func_key": fk, **match})
                     if new_code.strip() != (row.get("source") or "").strip():
                         repairs = int(row.get("repairs") or 0) + 1
                         db.save_function_source(task_id, fk, new_code, repairs=repairs)
@@ -397,9 +404,17 @@ def run_validate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str,
                 db.add_event(task_id, STAGE, "info",
                              "validate %s -> %s" % (item["tx_hash"][:12],
                                                     "PASS" if cmp["passed"] else "FAIL"),
-                             {"output_match": cmp["output_match"],
+                             {"selector": item.get("selector"),
+                              "output_match": cmp["output_match"],
                               "storage_match": cmp["storage_match"],
-                              "error_match": cmp["error_match"]})
+                              "error_match": cmp["error_match"],
+                              "logs_match": cmp["logs_match"],
+                              "baseline_logs": (diff or {}).get("baseline_logs"),
+                              "candidate_logs": (diff or {}).get("candidate_logs"),
+                              "baseline_output": (diff or {}).get("baseline_output"),
+                              "candidate_output": (diff or {}).get("candidate_output"),
+                              "baseline_error": (diff or {}).get("baseline_error"),
+                              "candidate_error": (diff or {}).get("candidate_error")})
             except Exception as exc:  # noqa: BLE001
                 runs.append({
                     "tx_hash": item["tx_hash"], "selector": item.get("selector"),

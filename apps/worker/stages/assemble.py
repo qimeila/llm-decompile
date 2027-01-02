@@ -56,6 +56,12 @@ def run_assemble(db: Database, task: Dict[str, Any]) -> Dict[str, Any]:
     db.set_checkpoint(task_id, STAGE, 60)
     db.update_stage(task_id, STAGE, 60)
     db.add_event(task_id, STAGE, "info", "assemble: %d prompts" % len(targets),
-                 {"prompts": len(targets)})
+                 {"prompts": len(targets),
+                  "functions_with_event_logs": sum(
+                      1 for f in targets if f.get("event_logs")),
+                  "functions_with_frozen_header": sum(
+                      1 for f in targets if f.get("frozen_header")),
+                  "call_edges": len(edges),
+                  "traces": len(traces)})
     log.info("task %s: assemble %d prompts", task_id, len(targets))
     return {"prompts": len(targets)}

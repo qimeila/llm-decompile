@@ -8,6 +8,7 @@ from packages.core.db import Database
 from packages.core.keccak import hex_to_bytes, keccak256_hex
 from packages.core.proxy import ProxyInfo, detect_proxy
 from packages.core.rpc import AlchemyClient
+from packages.core.templates import proxy_template_info
 
 STAGE = "fetch_bytecode"
 
@@ -138,6 +139,12 @@ def run_fetch_bytecode(db: Database, rpc: AlchemyClient, task: Dict[str, Any]) -
     proxy_payload["resolved_targets"] = resolved_targets
     proxy_payload["analysis_targets"] = [t.as_dict() for t in analysis_targets]
     proxy_payload["errors"] = proxy_errors
+    proxy_payload["template"] = proxy_template_info(info.as_dict())
+    if info.is_proxy:
+        db.add_event(task_id, STAGE, "info",
+                     "proxy detected: %s -> %d analysis target(s)" % (
+                         info.proxy_type or "unknown", len(analysis_targets)),
+                     {"proxy": proxy_payload})
 
     db.save_bytecode(
         code_hash, chain_id, address, code, size,

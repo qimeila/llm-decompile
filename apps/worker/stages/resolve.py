@@ -57,6 +57,7 @@ def run_resolve(db: Database, task: Dict[str, Any]) -> Dict[str, Any]:
     lookup = lookup_openchain(need_lookup) if need_lookup else {}
 
     resolved = ambiguous = unresolved = 0
+    resolution_details: List[Dict[str, Any]] = []
     for func in public:
         sel = str(func.get("selector") or "").lower()
         hrow = heimdall.get(sel) or {}
@@ -96,13 +97,25 @@ def run_resolve(db: Database, task: Dict[str, Any]) -> Dict[str, Any]:
             ambiguous += 1
         else:
             unresolved += 1
+        resolution_details.append({
+            "func_key": func.get("func_key"),
+            "selector": sel,
+            "status": status,
+            "signature": signature,
+            "source": result.get("source"),
+            "candidate_count": len(result.get("candidates") or []),
+            "param_types": args,
+            "output_types": houtputs,
+            "state_mutability_hint": state_mutability,
+        })
 
     db.set_checkpoint(task_id, STAGE, 55)
     db.update_stage(task_id, STAGE, 55)
     db.add_event(task_id, STAGE, "info",
                  "resolve: %d resolved, %d ambiguous, %d unresolved" % (
                      resolved, ambiguous, unresolved),
-                 {"resolved": resolved, "ambiguous": ambiguous, "unresolved": unresolved})
+                 {"resolved": resolved, "ambiguous": ambiguous, "unresolved": unresolved,
+                  "details": resolution_details})
     log.info("task %s: resolve %d/%d resolved (%d ambiguous, %d unresolved)",
              task_id, resolved, len(public), ambiguous, unresolved)
     return {"resolved": resolved, "ambiguous": ambiguous, "unresolved": unresolved,

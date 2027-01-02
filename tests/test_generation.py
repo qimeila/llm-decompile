@@ -201,3 +201,47 @@ def test_unreliable_mutability_hint_does_not_rewrite_generated_header():
     assert errors == []
     assert header == "function f() public payable"
     assert "msg.value" in out
+
+
+def test_reentrancy_template_replaces_inline_solady_guard():
+    from packages.core.templates import apply_reentrancy_template
+
+    source = '''function f(uint256 x) public {
+        if (block.chainid == 1) {
+            if (_tload(0x8000000000ab143c06) != 0) revert();
+            _tstore(0x8000000000ab143c06, address());
+        } else {
+            if (_sload(0x8000000000ab143c06) == address()) revert();
+            _sstore(0x8000000000ab143c06, address());
+        }
+        x = x + 1;
+        if (block.chainid == 1) {
+            _tstore(0x8000000000ab143c06, 0);
+        } else {
+            _sstore(0x8000000000ab143c06, 0x8000000000ab143c06);
+        }
+    }'''
+    out, match = apply_reentrancy_template(source)
+    assert match is not None
+    assert match.template_id == "solady.reentrancy_guard_transient.v1"
+    assert match.removed_blocks == 2
+    assert "public nonReentrant" in out
+    assert "_tload" not in out
+    assert "x = x + 1;" in out
+
+
+def test_aggregate_header_has_vendored_reentrancy_template():
+    from apps.worker.stages.aggregate import HEADER
+
+    assert "modifier nonReentrant()" in HEADER
+    assert "0x8000000000ab143c06" in HEADER
+    assert "tstore(s, 0)" in HEADER
+
+
+def test_proxy_template_metadata():
+    from packages.core.templates import proxy_template_info
+
+    assert proxy_template_info({"is_proxy": True, "proxy_type": "eip1967"})["id"] == \
+        "openzeppelin.erc1967_proxy.v4.7"
+    assert proxy_template_info({"is_proxy": True, "proxy_type": "eip1167"})["id"] == \
+        "eip1167.minimal_proxy.v1"

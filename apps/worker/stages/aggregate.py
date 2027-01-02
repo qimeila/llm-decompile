@@ -21,6 +21,7 @@ from packages.core.dispatch import (
 from packages.core.generation import normalize_generated_function, validate_generated_function
 from packages.core.parsers.gigahorse import normalize_selector
 from packages.core.signature_utils import parse_signature
+from packages.core.templates import REENTRANCY_GUARD_HEADER, proxy_template_info
 from packages.core.proxy import render_proxy_source
 from packages.core.solc import compile_source
 from packages.core.validation import validate_function_source
@@ -50,7 +51,7 @@ contract Decompiled {
     function _tstore(uint256 slot, uint256 value) internal {
         assembly { tstore(slot, value) }
     }
-"""
+""" + REENTRANCY_GUARD_HEADER
 
 FOOTER = "\n}\n"
 
@@ -92,6 +93,7 @@ def build_contract_with_meta(functions: List[Dict[str, Any]],
     fallback_key = None
     fallback_impl = None
     parse_errors: List[Dict[str, Any]] = []
+    template_matches: List[Dict[str, Any]] = []
 
     # First pass: freeze/restore signatures and decide which functions need
     # fallback dispatch.
@@ -100,7 +102,12 @@ def build_contract_with_meta(functions: List[Dict[str, Any]],
         code = (sources.get(key) or "").strip()
         if not key or not code:
             continue
-        code, _header, norm_errors = normalize_generated_function(code, func)
+        template_before = len(template_matches)
+        code, _header, norm_errors = normalize_generated_function(
+            code, func, template_matches=template_matches
+        )
+        for match in template_matches[template_before:]:
+            match["func_key"] = key
         if norm_errors:
             parse_errors.append({"func_key": key, "message": "; ".join(norm_errors)[:300]})
         normalized[key] = code
@@ -185,6 +192,7 @@ def build_contract_with_meta(functions: List[Dict[str, Any]],
         "route_selectors": route_selectors,
         "parse_errors": parse_errors,
         "event_declarations": events,
+        "template_matches": template_matches,
         "fallback_impl": fallback_impl,
     }
     return "".join(parts), spans, meta
@@ -281,6 +289,12 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
             "facets": task.get("proxy_targets") or [],
         }
     proxy_source = render_proxy_source(proxy_info) if proxy_info.get("is_proxy") else ""
+    proxy_template = proxy_template_info(proxy_info) if proxy_info.get("is_proxy") else None
+    if proxy_template:
+        db.add_event(task_id, STAGE, "info",
+                     "proxy shell template selected: %s" % proxy_template.get("id"),
+                     {"template": proxy_template})
+        log.info("task %s: proxy template %s", task_id, proxy_template.get("id"))
 
     gateway = LlmGateway(settings)
     text = ""
@@ -292,6 +306,10 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
 
     for attempt in range(MAX_REPAIR_ROUNDS + 1):
         text, spans, meta = build_contract_with_meta(functions, sources, proxy_source=proxy_source)
+        if meta.get("template_matches"):
+            db.add_event(task_id, STAGE, "info",
+                         "vendored templates applied: %d" % len(meta["template_matches"]),
+                         {"templates": meta["template_matches"]})
         compile_res = compile_source(text, contract_name=CONTRACT_NAME)
         coverage = {}
         if compile_res.get("ok"):
@@ -299,6 +317,13 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
                 functions, compile_res.get("abi"), meta.get("route_selectors") or []
             )
             metadata_check = abi_metadata_check(functions, compile_res.get("abi"))
+            db.add_event(task_id, STAGE, "info",
+                         "aggregate attempt %d: compile_ok=%s" % (attempt + 1, compile_res.get("ok")),
+                         {"compile_errors": [e.get("message") for e in (compile_res.get("errors") or [])][:5],
+                          "selector_coverage": coverage,
+                          "abi_metadata_warnings": metadata_check.get("warnings") or [],
+                          "template_matches": meta.get("template_matches") or [],
+                          "event_declarations": meta.get("event_declarations") or []})
             if coverage.get("missing"):
                 compile_res["ok"] = False
                 compile_res["errors"] = list(compile_res.get("errors") or []) + [{
@@ -395,6 +420,8 @@ def run_aggregate(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str
             "selector_coverage": coverage,
             "abi_metadata_errors": metadata_check.get("errors") or [],
             "abi_metadata_warnings": metadata_check.get("warnings") or [],
+            "template_matches": meta.get("template_matches") or [],
+            "proxy_template": proxy_template,
             "selector_routes": len(meta.get("routes") or []),
             "selector_parse_errors": meta.get("parse_errors") or [],
             "event_declarations": len(meta.get("event_declarations") or []),

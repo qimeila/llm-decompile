@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Dict
 
 from packages.core.db import Database
@@ -68,7 +69,10 @@ def run_llm(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str, Any]
             continue
         existing = (row.get("source") or "").strip()
         if existing and not row.get("error"):
-            norm, header, norm_errors = normalize_generated_function(existing, func)
+            template_matches: list[Dict[str, Any]] = []
+            norm, header, norm_errors = normalize_generated_function(
+                existing, func, template_matches=template_matches
+            )
             existing_errors = list(norm_errors)
             existing_errors.extend(validate_function_source(norm))
             existing_errors.extend(validate_generated_function(norm, func))
@@ -79,20 +83,29 @@ def run_llm(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str, Any]
                     db.update_function_header(task_id, func_key, header)
                     func["frozen_header"] = header
                     functions_by_key[func_key] = func
+                for match in template_matches:
+                    db.add_event(task_id, STAGE, "info",
+                                 "reused vendored template: %s" % match.get("template_id"),
+                                 {"func_key": func_key, **match})
                 # Checkpoint/resume: keep functions that are already valid.
                 done += 1
                 db.update_stage(task_id, STAGE, 60 + int(20 * (i + 1) / max(1, total)))
                 continue
         try:
+            started = time.monotonic()
             resp = gateway.chat([
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ])
+            elapsed_ms = int((time.monotonic() - started) * 1000)
             choice = (resp.get("choices") or [{}])[0]
             message = choice.get("message") or {}
             finish_reason = choice.get("finish_reason")
             raw_code = extract_code(message.get("content") or "")
-            norm_code, header, norm_errors = normalize_generated_function(raw_code, func)
+            template_matches = []
+            norm_code, header, norm_errors = normalize_generated_function(
+                raw_code, func, template_matches=template_matches
+            )
             usage = resp.get("usage") or {}
             model = resp.get("model") or getattr(settings, "llm_model", "")
             validation_errors: list[str] = []
@@ -101,6 +114,10 @@ def run_llm(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str, Any]
             validation_errors.extend(norm_errors)
             validation_errors.extend(validate_function_source(norm_code))
             validation_errors.extend(validate_generated_function(norm_code, func))
+            for match in template_matches:
+                db.add_event(task_id, STAGE, "info",
+                             "vendored template applied: %s" % match.get("template_id"),
+                             {"func_key": func_key, **match})
             if validation_errors:
                 failed += 1
                 message_text = "; ".join(validation_errors)[:500]
@@ -123,6 +140,15 @@ def run_llm(db: Database, settings: Any, task: Dict[str, Any]) -> Dict[str, Any]
                     db.update_function_header(task_id, func_key, header)
                     func["frozen_header"] = header
                     functions_by_key[func_key] = func
+                db.add_event(
+                    task_id, STAGE, "info",
+                    "llm generated %s" % func_key,
+                    {"func_key": func_key, "signature": header,
+                     "prompt_chars": len(prompt),
+                     "prompt_tokens": usage.get("prompt_tokens"),
+                     "completion_tokens": usage.get("completion_tokens"),
+                     "duration_ms": elapsed_ms, "finish_reason": finish_reason},
+                )
                 done += 1
         except Exception as exc:  # noqa: BLE001
             failed += 1

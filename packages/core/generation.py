@@ -12,6 +12,7 @@ from packages.core.dispatch import (
     parse_function,
 )
 from packages.core.signature_utils import parse_signature
+from packages.core.templates import apply_reentrancy_template
 
 _LOG_EMIT_RE = re.compile(r"\bemit\s+[A-Za-z_$]|\blog[0-4]\s*\(")
 _NONPAYABLE_REQUIRE_RE = re.compile(
@@ -43,7 +44,9 @@ def strip_nonpayable_guards(source: str) -> str:
     return source
 
 
-def normalize_generated_function(source: str, func: Dict[str, Any]) -> Tuple[str, Optional[str], List[str]]:
+def normalize_generated_function(source: str, func: Dict[str, Any],
+                                 template_matches: Optional[List[Dict[str, Any]]] = None
+                                 ) -> Tuple[str, Optional[str], List[str]]:
     """Normalize deterministic patterns and freeze/restore the function header."""
     if not source:
         return source, None, ["empty source"]
@@ -71,6 +74,14 @@ def normalize_generated_function(source: str, func: Dict[str, Any]) -> Tuple[str
         code = apply_header(code, header)
     else:
         header = code[:parsed.brace_index].strip()
+
+    code, template_match = apply_reentrancy_template(code)
+    if template_match:
+        if template_matches is not None:
+            template_matches.append(template_match.as_dict())
+        parsed = parse_function(code)
+        if parsed and parsed.kind == "function":
+            header = code[:parsed.brace_index].strip()
     return code, header, []
 
 

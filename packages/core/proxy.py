@@ -451,7 +451,32 @@ def _proxy_fallback_body(implementation_expr: str, indent: str = "        ") -> 
 def _render_single_impl_proxy(contract_name: str, proxy_type: str,
                               implementation_address: str) -> str:
     implementation_address = to_checksum_address(implementation_address)
-    return f"""// Fixed source template for {proxy_type} proxy.
+    if proxy_type == "eip1967":
+        # EIP-1967/UUPS proxies may be upgraded after deployment.  Read the
+        # EIP-1967 implementation slot at runtime; the resolved address is kept
+        # in a comment for human readability and is not treated as immutable.
+        return f"""// Fixed vendored template for EIP-1967 proxy (runtime-equivalent to OpenZeppelin ERC1967Proxy).
+// Implementation observed at extraction: {implementation_address}
+contract {contract_name} {{
+    bytes32 private constant _IMPLEMENTATION_SLOT =
+        0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
+
+    fallback() external payable {{
+        address implementation;
+        assembly {{
+            implementation := sload(_IMPLEMENTATION_SLOT)
+        }}
+        require(implementation.code.length > 0, "proxy implementation is not a contract");
+        (bool ok, bytes memory ret) = implementation.delegatecall(msg.data);
+        assembly {{
+            switch ok
+            case 0 {{ revert(add(ret, 0x20), mload(ret)) }}
+            default {{ return(add(ret, 0x20), mload(ret)) }}
+        }}
+    }}
+}}
+"""
+    return f"""// Fixed vendored template for {proxy_type} minimal proxy.
 contract {contract_name} {{
     address private constant _IMPLEMENTATION = {implementation_address};
 
@@ -473,6 +498,7 @@ contract {contract_name} {{
 
     fallback() external payable {{
         address implementation = IDecompiledBeacon(_BEACON).implementation();
+        require(implementation.code.length > 0, "beacon implementation is not a contract");
         (bool ok, bytes memory ret) = implementation.delegatecall(msg.data);
         assembly {{
             switch ok
